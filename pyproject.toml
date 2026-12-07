@@ -1,11 +1,11 @@
 [build-system]
-requires = ["uv_build>=0.12.24,<0.13"]
+requires = ["uv_build>=0.13.9,<0.14"]
 build-backend = "uv_build"
 
 [project]
-name = "template-python"
+name = "bathforge"
 version = "0.0.0"
-description = "A modern, typed Python package template."
+description = "QM/MM molecular dynamics for constructing atomistic spectral densities and quantum bath models."
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
@@ -13,7 +13,6 @@ license-files = ["LICENSE"]
 authors = [
   { name = "Louie Slocombe", email = "louies@hotmail.co.uk" },
 ]
-keywords = ["python", "template"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Operating System :: OS Independent",
@@ -21,17 +20,14 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Typing :: Typed",
 ]
-dependencies = [
-  "numpy>=2.3.3",
-]
 
 [project.scripts]
-template-python = "template_python.__main__:main"
+bathforge = "bathforge.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/LouieSlocombe/template_python"
-Issues = "https://github.com/LouieSlocombe/template_python/issues"
-Repository = "https://github.com/LouieSlocombe/template_python"
+Homepage = "https://github.com/LouieSlocombe/bathforge"
+Issues = "https://github.com/LouieSlocombe/bathforge/issues"
+Repository = "https://github.com/LouieSlocombe/bathforge"
 
 [dependency-groups]
 dev = [
@@ -54,7 +50,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source_pkgs = ["template_python"]
+source_pkgs = ["bathforge"]
 
 [tool.coverage.report]
 fail_under = 100
