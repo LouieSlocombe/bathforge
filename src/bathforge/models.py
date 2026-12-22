@@ -1,5 +1,7 @@
 """Analytic bath models, fits to them, and discrete modes."""
 
+import dataclasses
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -7,9 +9,17 @@ from typing import Protocol
 import numpy as np
 from scipy.optimize import least_squares
 
+from .provenance import ResultWarning
 from .series import FloatArray
 from .spectral import Correlation, SpectralDensity, spectral_density
 from .units import HBAR, nyquist_energy, thermal_energy
+
+LARGEST_MISFIT = 0.1
+"""Largest relative error of C(t), and of lambda, for which a fit gives no warning."""
+
+
+class FitWarning(ResultWarning):
+    """A fit does not describe its data."""
 
 
 class Term(Protocol):
@@ -108,12 +118,15 @@ class Fit:
         brownian: Damped vibrations, by increasing energy.
         target: Reorganisation energy of the fitted data, in cm^-1.
         difference: Root-mean-square error of the fitted C(t), relative to C(0).
+        errors: Standard error of each parameter of each term, by name and in the
+            order of ``terms``, if known.
     """
 
     drude: tuple[DrudeLorentz, ...]
     brownian: tuple[UnderdampedBrownian, ...]
     target: float
     difference: float
+    errors: tuple[dict[str, float], ...] | None = None
 
     @property
     def terms(self) -> tuple[Term, ...]:
@@ -144,7 +157,25 @@ def fit(
         temperature: Temperature of the simulation in K.
         drude: Number of overdamped terms.
         brownian: Number of damped vibrations.
+
+    Warns:
+        FitWarning: If the error of C(t) or of lambda is above `LARGEST_MISFIT`.
     """
+    result = fit_quietly(correlation, temperature, drude, brownian)
+    shift = abs(result.reorganisation_energy / result.target - 1.0)
+    if max(result.difference, shift) > LARGEST_MISFIT:
+        msg = (
+            f"the fit misses C(t) by {result.difference:.0%} of C(0) and the "
+            f"reorganisation energy by {shift:.0%}; try other numbers of terms"
+        )
+        warnings.warn(msg, FitWarning, stacklevel=2)
+    return result
+
+
+def fit_quietly(
+    correlation: Correlation, temperature: float, drude: int, brownian: int
+) -> Fit:
+    """Do the same as `fit` without a warning, for comparing numbers of terms."""
     if drude < 0 or brownian < 0 or drude + brownian == 0:
         msg = "at least one term is needed, and counts cannot be negative"
         raise ValueError(msg)
@@ -165,11 +196,47 @@ def fit(
         smooth = Correlation(left, correlation.timestep).windowed("hann")
         guess = _guess_vibration(spectral_density(smooth, temperature))
         logs = _refine(data, times, np.append(logs, np.log(guess)), drude)
-    terms = _unpack(logs, drude)
-    error = _decay(terms, times) - data
-    difference = float(np.sqrt(np.mean(error**2))) / target
-    vibrations = sorted(terms[1], key=lambda term: term.energy)
-    return Fit(tuple(terms[0]), tuple(vibrations), target, difference)
+    first, second = _unpack(logs, drude)
+    vibrations = sorted(second, key=lambda term: term.energy)
+    result = Fit(tuple(first), tuple(vibrations), target, 0.0)
+    return dataclasses.replace(result, difference=misfit(result, correlation, thermal))
+
+
+def misfit(result: Fit, correlation: Correlation, thermal: float) -> float:
+    """Return the root-mean-square error of a fit to C(t), relative to C(0).
+
+    Args:
+        result: The fit.
+        correlation: Classical C(t), which need not be the one that was fitted.
+        thermal: k_B T in cm^-1.
+    """
+    data = correlation.values / (2.0 * thermal)
+    error = _decay((list(result.drude), list(result.brownian)), correlation.times)
+    return float(np.sqrt(np.mean((error - data) ** 2)) / data[0])
+
+
+def with_errors(result: Fit, samples: Sequence[Correlation], temperature: float) -> Fit:
+    """Add standard errors by refitting delete-one-block samples of C(t).
+
+    Args:
+        result: Fit to all the data.
+        samples: C(t) without each block in turn; see `bathforge.analysis.jackknife`.
+        temperature: Temperature of the simulation in K.
+    """
+    thermal, drude = thermal_energy(temperature), len(result.drude)
+    terms: list[DrudeLorentz | UnderdampedBrownian] = [*result.drude, *result.brownian]
+    start = np.log([value for term in terms for value in dataclasses.astuple(term)])
+    # Refits start from the full fit, so that each term keeps its place.
+    refits = [
+        np.exp(_refine(c.values / (2.0 * thermal), c.times, start, drude))
+        for c in samples
+    ]
+    spread = iter(np.sqrt(len(refits) - 1) * np.std(refits, axis=0))
+    errors = tuple(
+        {item.name: float(next(spread)) for item in dataclasses.fields(term)}
+        for term in terms
+    )
+    return dataclasses.replace(result, errors=errors)
 
 
 _Terms = tuple[list[DrudeLorentz], list[UnderdampedBrownian]]

@@ -59,6 +59,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if missing := bath.metadata["missing_frames"]:
             line += f"  ({missing} of {bath.metadata['frames']} frames missing)"
         print(line)
+        if bath.fit is not None:
+            print(
+                f"    fit: {bath.fit.reorganisation_energy:.1f}, misses C(t) by "
+                f"{bath.fit.difference:.1%} of C(0)"
+            )
         for point in bath.metadata["convergence"]:
             print(
                 f"    {point['fraction']:.0%} of each trajectory, frames every "

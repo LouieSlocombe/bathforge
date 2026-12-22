@@ -59,6 +59,8 @@ def test_analysis_runs_from_a_file(
     # The phase noise gives a width of 0.08^2 hbar/dt = 6.8 cm^-1. Fitting smoothed
     # data would give about 25 cm^-1.
     assert bath.fit.brownian[0].width == pytest.approx(6.8, abs=3.0)
+    assert bath.fit.errors is not None
+    assert 0.0 < bath.fit.errors[0]["width"] < 3.0
     assert bath.modes is not None
     assert bath.modes.energy.size == 4
     assert set(bath.metadata["versions"]) == {"python", "bathforge", "numpy", "scipy"}
@@ -158,6 +160,18 @@ def test_convergence_checks_are_saved(
     assert 0.0 < points[1]["difference"] < 0.1
     assert "100% of each trajectory, frames every 10 fs: 30." in capsys.readouterr().out
     assert load_config(output / "config.toml") == load_config(config)
+
+
+def test_a_poor_fit_is_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.write_text(config.read_text().replace("brownian = 1", "drude = 1"))
+    assert main(["analyse", str(config)]) == 0
+    shown = capsys.readouterr()
+    assert "    fit: " in shown.out
+    assert "bathforge: warning: A: the fit misses C(t) by" in shown.err
+    [warning] = read_bath(config.parent / "results" / "B").metadata["warnings"]
+    assert "try other numbers of terms" in warning
 
 
 def test_missing_frames_are_reported(

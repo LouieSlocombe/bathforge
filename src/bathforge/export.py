@@ -99,6 +99,8 @@ def read_bath(stem: str | Path) -> Bath:
             tuple(UnderdampedBrownian(**term) for term in fit["brownian"]),
             fit["target"],
             fit["difference"],
+            # Files written before errors were added have none.
+            None if fit.get("errors") is None else tuple(fit["errors"]),
         )
     if modes is not None:
         modes = Modes(np.array(modes["energy"]), np.array(modes["reorganisation"]))

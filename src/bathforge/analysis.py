@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import f as f_distribution
 
+from .models import Fit, fit_quietly, misfit, with_errors
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
 from .spectral import (
@@ -20,10 +21,12 @@ from .spectral import (
     lagged_products,
     spectral_density,
 )
-from .units import nyquist_energy
+from .units import nyquist_energy, thermal_energy
 
 _MIN_BLOCKS = 4
 _MAX_BLOCKS_PER_TRAJECTORY = 20
+_MAX_REFITS = 20
+_FOLDS = 5
 _DRIFT_PROBABILITY = 1e-3
 LARGEST_DIFFERENCE = 0.1
 """Largest `ConvergencePoint.difference` that gives no warning."""
@@ -203,25 +206,92 @@ def estimate(series: GapSeries, settings: Settings) -> Estimate:
     represent the ensemble.
     """
     density = analyse(series, settings)
-    lags = lag_count(series, settings.max_lag)
-    products, pairs = _blocks(series, lags)
-    count = len(products)
-    if count < _MIN_BLOCKS:
-        msg = (
-            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
-            "Use longer trajectories or a shorter max_lag"
-        )
-        raise ValueError(msg)
-    others = pairs.sum(axis=0) - pairs
-    if not others.all():
-        msg = "too many frames are missing for an error estimate"
-        raise ValueError(msg)
-    reduced = (products.sum(axis=0) - products) / others
-    samples = [_transform(Correlation(c, series.timestep), settings) for c in reduced]
-    scale = np.sqrt(count - 1)
+    reduced = jackknife(series, settings.max_lag)
+    samples = [_transform(correlation, settings) for correlation in reduced]
+    scale = np.sqrt(len(samples) - 1)
     error = scale * np.std([sample.values for sample in samples], axis=0)
     total = scale * np.std([sample.reorganisation_energy for sample in samples])
-    return Estimate(density, error, float(total), count)
+    return Estimate(density, error, float(total), len(samples))
+
+
+def jackknife(
+    series: GapSeries, max_lag: float | None = None, groups: int | None = None
+) -> list[Correlation]:
+    """Return C(t) without each block of the data in turn.
+
+    The standard error of any quantity is its standard deviation over these samples
+    times sqrt(samples - 1).
+
+    Args:
+        series: Energy gaps of one site.
+        max_lag: Longest lag in fs; by default a tenth of the shortest trajectory.
+        groups: Largest number of samples. Neighbouring blocks are joined to reach it.
+    """
+    products, pairs = _grouped_blocks(series, max_lag, groups)
+    reduced = (products.sum(axis=0) - products) / (pairs.sum(axis=0) - pairs)
+    return [Correlation(values, series.timestep) for values in reduced]
+
+
+def fit_errors(series: GapSeries, settings: Settings, fitted: Fit) -> Fit:
+    """Add standard errors to the parameters of a fit to the series.
+
+    The errors come from refits to at most 20 samples from `jackknife`. They describe
+    the scatter around this fit, and do not show whether its terms are the right ones.
+    """
+    samples = jackknife(series, settings.max_lag, _MAX_REFITS)
+    return with_errors(fitted, samples, settings.temperature)
+
+
+@dataclass(frozen=True, eq=False)
+class Candidate:
+    """A fit with one choice of terms, judged on data it has not seen.
+
+    Attributes:
+        fit: Fit to all the data.
+        held_out: Root-mean-square error of C(t), relative to C(0), for parts of the
+            data left out of the fit. It includes the noise of those parts, so only
+            differences between candidates have a meaning.
+    """
+
+    fit: Fit
+    held_out: float
+
+
+def compare_fits(
+    series: GapSeries, settings: Settings, counts: Sequence[tuple[int, int]]
+) -> list[Candidate]:
+    """Fit different numbers of terms and test each on data left out of the fit.
+
+    Extra terms always lower the error of the fitted data, but not the error of data
+    left out. Prefer the fewest terms whose ``held_out`` is close to the smallest.
+
+    Args:
+        series: Energy gaps of one site.
+        settings: Temperature and longest lag to use.
+        counts: Numbers of overdamped terms and of damped vibrations to try.
+    """
+    temperature = settings.temperature
+    thermal = thermal_energy(temperature)
+    full = autocorrelation(series, settings.max_lag)
+    training = jackknife(series, settings.max_lag, _FOLDS)
+    products, pairs = _grouped_blocks(series, settings.max_lag, _FOLDS)
+    if not pairs.all():
+        msg = "too many frames are missing to compare fits"
+        raise ValueError(msg)
+    held = [Correlation(values, series.timestep) for values in products / pairs]
+    candidates = []
+    for drude, brownian in counts:
+        errors = [
+            misfit(fit_quietly(seen, temperature, drude, brownian), unseen, thermal)
+            for seen, unseen in zip(training, held, strict=True)
+        ]
+        candidates.append(
+            Candidate(
+                fit_quietly(full, temperature, drude, brownian),
+                float(np.sqrt(np.mean(np.square(errors)))),
+            )
+        )
+    return candidates
 
 
 def convergence(
@@ -278,6 +348,31 @@ def _transform(correlation: Correlation, settings: Settings) -> SpectralDensity:
     """Apply the window, transform and quantum correction."""
     damped = correlation.windowed(settings.window)
     return spectral_density(damped, settings.temperature, settings.correction)
+
+
+def _grouped_blocks(
+    series: GapSeries, max_lag: float | None, groups: int | None
+) -> tuple[FloatArray, FloatArray]:
+    """Return lagged products and pair counts for at most ``groups`` parts.
+
+    There are enough parts, and enough pairs in them, to leave out any one of them.
+    """
+    products, pairs = _blocks(series, lag_count(series, max_lag))
+    count = len(products)
+    if count < _MIN_BLOCKS:
+        msg = (
+            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
+            "Use longer trajectories or a shorter max_lag"
+        )
+        raise ValueError(msg)
+    if groups is not None and groups < count:
+        starts = np.linspace(0, count, groups + 1).astype(int)[:-1]
+        products = np.add.reduceat(products, starts)
+        pairs = np.add.reduceat(pairs, starts)
+    if not (pairs.sum(axis=0) - pairs).all():
+        msg = "too many frames are missing for an error estimate"
+        raise ValueError(msg)
+    return products, pairs
 
 
 def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:

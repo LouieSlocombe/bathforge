@@ -11,13 +11,16 @@ from bathforge.analysis import (
     SamplingWarning,
     Settings,
     analyse,
+    compare_fits,
     convergence,
     drift,
     estimate,
+    fit_errors,
 )
+from bathforge.models import FitWarning, fit, fit_quietly
 from bathforge.series import FloatArray, GapSeries
-from bathforge.spectral import lagged_products
-from bathforge.units import BOLTZMANN
+from bathforge.spectral import autocorrelation, lagged_products
+from bathforge.units import BOLTZMANN, HBAR
 
 THERMAL = BOLTZMANN * 300.0
 LAMBDA = 35.0
@@ -35,6 +38,14 @@ def drude_gaps(
     for t in range(1, frames):
         noise[t] += decay * noise[t - 1]
     return tuple(math.sqrt(2.0 * LAMBDA * THERMAL) * noise.T)
+
+
+def vibration_gap(rng: np.random.Generator, frames: int) -> FloatArray:
+    """Draw a 740 cm^-1 vibration with a reorganisation energy of 48 cm^-1."""
+    phase = 740.0 / HBAR * TIMESTEP * np.arange(frames)
+    # Phase noise gives the vibration a finite width.
+    phase += np.cumsum(rng.normal(0.0, 0.12, frames)) + rng.uniform(0.0, 6.28)
+    return 2.0 * math.sqrt(48.0 * THERMAL) * np.cos(phase)
 
 
 # A few of the 300 trajectories give a drift warning by chance.
@@ -78,6 +89,47 @@ def test_blocks_add_up_to_the_whole() -> None:
     x = np.random.default_rng(2).normal(size=100)
     parts = sum(lagged_products(x, a, a + 25, 30) for a in range(0, 100, 25))
     assert parts == pytest.approx(lagged_products(x, 0, 100, 30))
+
+
+def test_parameter_errors_match_the_spread_of_independent_trajectories() -> None:
+    settings = Settings(300.0, max_lag=500.0)
+    rng = np.random.default_rng(23)
+    values, errors = [], []
+    for _ in range(40):
+        series = GapSeries((vibration_gap(rng, 4000),), TIMESTEP)
+        result = fit_quietly(autocorrelation(series, 500.0), 300.0, 0, 1)
+        [error] = fit_errors(series, settings, result).errors or ()
+        [term] = result.brownian
+        names = ("reorganisation_energy", "energy", "width")
+        values.append([getattr(term, name) for name in names])
+        errors.append([error[name] for name in names])
+    claimed = np.sqrt(np.mean(np.square(errors), axis=0))
+    assert claimed / np.std(values, axis=0) == pytest.approx(1.0, abs=0.3)
+
+
+def test_a_fit_with_the_wrong_terms_gives_a_warning() -> None:
+    series = GapSeries((vibration_gap(np.random.default_rng(8), 6000),), TIMESTEP)
+    correlation = autocorrelation(series, 1500.0)
+    with pytest.warns(FitWarning, match=r"misses C\(t\) by \d\d% of C\(0\)"):
+        fit(correlation, 300.0, drude=1)
+    fit(correlation, 300.0, drude=0, brownian=1)
+
+
+def test_comparing_fits_finds_the_number_of_terms() -> None:
+    rng = np.random.default_rng(29)
+    [gap] = drude_gaps(rng, frames=8000)
+    series = GapSeries((gap + vibration_gap(rng, 8000),), TIMESTEP)
+    settings = Settings(300.0, max_lag=500.0)
+    candidates = compare_fits(series, settings, [(1, 0), (0, 1), (1, 1), (1, 2)])
+    held_out = [candidate.held_out for candidate in candidates]
+    assert held_out[2] < 0.7 * min(held_out[:2])
+    assert held_out[3] > 0.95 * held_out[2]
+    differences = [candidate.fit.difference for candidate in candidates]
+    assert differences[3] <= differences[2]
+    gap[1000:] = math.nan
+    gap[-1000:] = 0.0
+    with pytest.raises(ValueError, match="compare fits"):
+        compare_fits(GapSeries((gap,), TIMESTEP), settings, [(1, 0)])
 
 
 def test_unconverged_results_give_a_warning() -> None:

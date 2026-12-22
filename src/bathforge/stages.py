@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .analysis import convergence, estimate
+from .analysis import convergence, estimate, fit_errors
 from .config import AnalysisConfig, dump_config
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
@@ -98,6 +98,7 @@ def _analyse_site(
     if config.drude + config.brownian:
         correlation = autocorrelation(series, config.max_lag)
         fitted = fit(correlation, config.temperature, config.drude, config.brownian)
+        fitted = fit_errors(series, config.settings, fitted)
     if fitted is not None and config.modes:
         modes = discretise(evaluate(fitted.terms, result.density.energy), config.modes)
     return Bath(

@@ -1,6 +1,7 @@
 """Tests for plain files and exports to other codes."""
 
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -110,6 +111,22 @@ def test_files_without_optional_parts(tmp_path: Path) -> None:
     write_bath(Bath(evaluate(TERMS, GRID), 77.0), tmp_path / "plain")
     back = read_bath(tmp_path / "plain")
     assert (back.error, back.fit, back.modes) == (None, None, None)
+
+
+def test_fits_saved_without_errors_are_read(tmp_path: Path) -> None:
+    fitted = fit(classical_correlation(TERMS, 300.0, 400, 5.0), 300.0, 1, 1)
+    known = replace(fitted, errors=({"width": 1.0}, {"width": 2.0}))
+    stem = tmp_path / "bath"
+    _, path = write_bath(Bath(evaluate(TERMS, GRID), 300.0, fit=known), stem)
+    back = read_bath(stem).fit
+    assert back is not None
+    assert asdict(back) == asdict(known)
+    text = json.loads(path.read_text())
+    del text["fit"]["errors"]
+    path.write_text(json.dumps(text))
+    back = read_bath(stem).fit
+    assert back is not None
+    assert asdict(back) == asdict(fitted)
 
 
 def test_other_conventions_are_not_read(tmp_path: Path) -> None:

@@ -67,6 +67,10 @@ it holds the reorganisation energy, fit, modes, software versions, git commit of
 bathforge and checksums of the inputs. Warnings about a result are printed and also
 saved in its JSON file. `results/config.toml` repeats the run.
 
+Each fitted parameter has a standard error. A warning is given when the fit misses C(t)
+by more than 10% of C(0), or λ by more than 10%. `bathforge.analysis.compare_fits`
+helps to choose the number of terms, by testing each choice on data left out of the fit.
+
 The convergence checks report the integral of |J − J_part|/ω relative to λ, and warn
 above 10% for the largest fraction or the smallest stride.
 
