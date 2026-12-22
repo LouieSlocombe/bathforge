@@ -34,18 +34,6 @@ locked and lowest supported direct dependencies, tests free-threaded Python
 with the locked dependencies, and installs both the wheel and the source
 distribution to exercise the CLI.
 
-## Releasing
-
-1. Configure the `bathforge` project on PyPI to trust this repository's
-   `release.yml` workflow and its `pypi` GitHub environment. Create that
-   environment in the repository settings. See the
-   [PyPI trusted publishing guide](https://docs.pypi.org/trusted-publishers/).
-2. Bump the version with `uv version --bump patch` (or `minor` or `major`)
-   and commit the updated metadata and lockfile.
-3. Publish a GitHub release with a matching tag, such as `v0.1.0` for version
-   `0.1.0`. The workflow verifies the tag, builds the distributions, and
-   publishes them to PyPI.
-
 ## License
 
 [MIT](LICENSE)
