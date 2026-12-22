@@ -28,6 +28,26 @@ Choose the package that matches your CUDA version:
 python -m pip install gpu4pyscf-cuda12x
 ```
 
+## Use
+
+The analysis core turns excitation energies along a trajectory into a spectral
+density. Energies are in cm⁻¹, times in fs and temperatures in K:
+
+```python
+from bathforge.series import read_gaps
+from bathforge.spectral import autocorrelation, spectral_density
+
+sites = read_gaps(["run1.csv", "run2.csv"], timestep=5.0, unit="eV")
+for name, series in sites.items():
+    correlation = autocorrelation(series, max_lag=2000.0).windowed("gaussian")
+    bath = spectral_density(correlation, temperature=300.0)
+    print(name, bath.reorganisation_energy)
+```
+
+J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many
+papers and codes use a J(ω) that is larger by a factor of π. The documentation of
+`bathforge.spectral` gives the full convention.
+
 ## Development
 
 ```sh

@@ -20,6 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Typing :: Typed",
 ]
+dependencies = ["numpy>=2.3", "scipy>=1.16"]
 
 [project.scripts]
 bathforge = "bathforge.__main__:main"
