@@ -9,7 +9,8 @@ import pytest
 from bathforge.__main__ import main
 from bathforge.config import dump_config, load_config
 from bathforge.export import read_bath
-from bathforge.provenance import code_state
+from bathforge.provenance import ResultWarning, code_state
+from bathforge.stages import run_analysis
 from bathforge.units import BOLTZMANN, HBAR
 
 
@@ -62,6 +63,7 @@ def test_analysis_runs_from_a_file(
     assert bath.modes.energy.size == 4
     assert set(bath.metadata["versions"]) == {"python", "bathforge", "numpy", "scipy"}
     assert bath.metadata["code"] == code_state()
+    assert bath.metadata["warnings"] == []
     assert len(bath.metadata["inputs"]) == 2
     assert bath.metadata["settings"] == {
         "correction": "harmonic",
@@ -121,6 +123,24 @@ def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
         "notes.csv",
     ]
     assert outside.exists()
+
+
+def test_warnings_are_saved_with_every_affected_site(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.write_text(config.read_text().replace("timestep = 5", "timestep = 10"))
+    assert main(["analyse", str(config)]) == 0
+    message = (
+        "frames every 10 fs resolve modes up to 1668 cm^-1, below the highest mode "
+        "of 3200 cm^-1"
+    )
+    for site in "AB":
+        saved = read_bath(config.parent / "results" / site).metadata["warnings"]
+        assert saved == [message]
+    assert capsys.readouterr().err == f"bathforge: warning: A, B: {message}\n"
+    with pytest.warns(ResultWarning) as shown:
+        run_analysis(load_config(config), overwrite=True)
+    assert [str(w.message) for w in shown] == [f"A: {message}", f"B: {message}"]
 
 
 def test_fit_and_modes_are_optional(config: Path) -> None:

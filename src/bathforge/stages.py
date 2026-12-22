@@ -1,7 +1,9 @@
 """The stages of a bathforge run, as called by the command line."""
 
 import re
+import warnings
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,7 @@ from .analysis import estimate
 from .config import AnalysisConfig, dump_config
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
-from .provenance import provenance
+from .provenance import ResultWarning, provenance, recorded_warnings
 from .series import GapSeries, read_gaps
 from .spectral import autocorrelation, lag_count
 
@@ -33,6 +35,10 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
 
     Returns:
         The bath of each site.
+
+    Warns:
+        ResultWarning: If a result may be unreliable. The messages are also saved in
+            the JSON file of each site they concern.
     """
     sites = read_gaps(config.files, config.timestep, config.unit)
     if bad := [name for name in sites if not _SAFE_NAME.fullmatch(name)]:
@@ -43,15 +49,20 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         msg = f"{config.output} already holds results; choose another output directory"
         raise FileExistsError(msg)
     metadata = provenance(config.files)
-    baths = {
-        name: _analyse_site(series, config, metadata) for name, series in sites.items()
-    }
+    baths = {}
+    for name, series in sites.items():
+        with recorded_warnings() as messages:
+            bath = _analyse_site(series, config, metadata)
+        baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
     _start_output(
         config.output, [f"{name}{end}" for name in baths for end in (".csv", ".json")]
     )
     for name, bath in baths.items():
         write_bath(bath, config.output / name)
     record.write_text(dump_config(config), encoding="utf-8")
+    for name, bath in baths.items():
+        for message in bath.metadata["warnings"]:
+            warnings.warn(f"{name}: {message}", ResultWarning, stacklevel=2)
     return baths
 
 

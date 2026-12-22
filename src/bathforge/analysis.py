@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
 from .spectral import (
     Correlation,
@@ -23,7 +24,7 @@ _MIN_BLOCKS = 4
 _MAX_BLOCKS_PER_TRAJECTORY = 20
 
 
-class SamplingWarning(UserWarning):
+class SamplingWarning(ResultWarning):
     """The frames are too far apart to resolve the fastest vibration."""
 
 

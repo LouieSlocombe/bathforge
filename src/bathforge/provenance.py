@@ -1,17 +1,43 @@
-"""Records of the code and the inputs behind a result."""
+"""Records of the code, inputs and warnings behind a result."""
 
 import hashlib
 import os
 import platform
 import shutil
 import subprocess
-from collections.abc import Iterable
+import warnings
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 _PACKAGE = Path(__file__).parent
 _TIMEOUT = 30.0
+
+
+class ResultWarning(UserWarning):
+    """A result may be unreliable. The message is saved with the result."""
+
+
+@contextmanager
+def recorded_warnings() -> Iterator[list[str]]:
+    """Collect the text of each `ResultWarning` instead of showing it.
+
+    The list is complete once the ``with`` block has ended. Other warnings are shown
+    as usual.
+    """
+    messages: list[str] = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResultWarning)
+        yield messages
+    for item in caught:
+        if issubclass(item.category, ResultWarning):
+            messages.append(str(item.message))
+        else:
+            warnings.warn_explicit(
+                item.message, item.category, item.filename, item.lineno
+            )
 
 
 def provenance(

@@ -2,10 +2,13 @@
 
 import argparse
 import sys
-from collections.abc import Sequence
+import warnings
+from collections.abc import Mapping, Sequence
 
 from . import __version__
 from .config import load_config
+from .export import Bath
+from .provenance import ResultWarning
 from .stages import run_analysis
 
 
@@ -42,7 +45,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         config = load_config(arguments.config)
-        baths = run_analysis(config, overwrite=arguments.overwrite)
+        with warnings.catch_warnings():
+            # The messages are saved with the results and printed below.
+            warnings.simplefilter("ignore", ResultWarning)
+            baths = run_analysis(config, overwrite=arguments.overwrite)
     except (OSError, ValueError) as error:
         print(f"bathforge: error: {error}", file=sys.stderr)
         return 1
@@ -51,7 +57,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         lam = bath.density.reorganisation_energy
         print(f"{name}  {lam:.1f} +/- {bath.reorganisation_error:.1f}")
     print(f"Results are in {config.output}")
+    _print_warnings(baths)
     return 0
+
+
+def _print_warnings(baths: Mapping[str, Bath]) -> None:
+    """Print each saved warning once, with the sites it concerns."""
+    sites: dict[str, list[str]] = {}
+    for name, bath in baths.items():
+        for message in bath.metadata["warnings"]:
+            sites.setdefault(message, []).append(name)
+    for message, names in sites.items():
+        print(f"bathforge: warning: {', '.join(names)}: {message}", file=sys.stderr)
 
 
 if __name__ == "__main__":

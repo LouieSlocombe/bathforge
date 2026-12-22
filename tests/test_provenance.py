@@ -3,11 +3,17 @@
 import hashlib
 import shutil
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
 
-from bathforge.provenance import code_state, provenance
+from bathforge.provenance import (
+    ResultWarning,
+    code_state,
+    provenance,
+    recorded_warnings,
+)
 
 UNKNOWN = {"commit": None, "modified": None}
 
@@ -85,3 +91,19 @@ def test_inputs_are_identified_by_their_contents(tmp_path: Path) -> None:
     }
     assert set(record["versions"]) == {"python", "bathforge", "numpy"}
     assert set(record["code"]) == {"commit", "modified"}
+
+
+def collect_three_warnings() -> list[str]:
+    """Raise two warnings about a result and an unrelated one."""
+    with recorded_warnings() as messages:
+        for _ in range(2):
+            warnings.warn("unreliable", ResultWarning, stacklevel=1)
+        warnings.warn("old", DeprecationWarning, stacklevel=1)
+    return messages
+
+
+def test_only_warnings_about_results_are_collected() -> None:
+    with pytest.warns(DeprecationWarning, match="old") as shown:
+        messages = collect_three_warnings()
+    assert messages == ["unreliable", "unreliable"]
+    assert len(shown) == 1
