@@ -45,6 +45,8 @@ max_lag = 2000.0     # fs, longest lag of the correlation function
 drude = 1            # overdamped terms to fit
 brownian = 3         # damped vibrations to fit
 modes = 50           # discrete modes to compute from the fit
+fractions = [0.5, 0.75]  # repeat with part of each trajectory, to check convergence
+strides = [2, 4]     # repeat with every 2nd and 4th frame
 output = "results"
 ```
 
@@ -64,6 +66,9 @@ For each site, this writes J(ω) with error bars to a CSV file. A JSON file next
 it holds the reorganisation energy, fit, modes, software versions, git commit of
 bathforge and checksums of the inputs. Warnings about a result are printed and also
 saved in its JSON file. `results/config.toml` repeats the run.
+
+The convergence checks report the integral of |J − J_part|/ω relative to λ, and warn
+above 10% for the largest fraction or the smallest stride.
 
 The saved J(ω) is smoothed by a window, which can be changed with `window`. Fits
 use the correlation function before smoothing, so fitted peaks can look narrower

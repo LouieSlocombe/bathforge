@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .analysis import estimate
+from .analysis import convergence, estimate
 from .config import AnalysisConfig, dump_config
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
@@ -91,6 +91,9 @@ def _analyse_site(
     frames = series.shortest
     series = series.without_start(config.discard)
     result = estimate(series, config.settings)
+    points = []
+    if config.fractions or config.strides:
+        points = convergence(series, config.settings, config.fractions, config.strides)
     fitted = modes = None
     if config.drude + config.brownian:
         correlation = autocorrelation(series, config.max_lag)
@@ -117,5 +120,14 @@ def _analyse_site(
             "missing_frames": series.missing,
             "mean_gap": series.mean,
             "blocks": result.blocks,
+            "convergence": [
+                {
+                    "fraction": point.fraction,
+                    "timestep": point.timestep,
+                    "reorganisation_energy": point.density.reorganisation_energy,
+                    "difference": point.difference,
+                }
+                for point in points
+            ],
         },
     )

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from bathforge.analysis import (
+    ConvergenceWarning,
     DriftWarning,
     SamplingWarning,
     Settings,
@@ -77,6 +78,16 @@ def test_blocks_add_up_to_the_whole() -> None:
     x = np.random.default_rng(2).normal(size=100)
     parts = sum(lagged_products(x, a, a + 25, 30) for a in range(0, 100, 25))
     assert parts == pytest.approx(lagged_products(x, 0, 100, 30))
+
+
+def test_unconverged_results_give_a_warning() -> None:
+    [gap] = drude_gaps(np.random.default_rng(13), frames=2000)
+    series, settings = GapSeries((gap,), TIMESTEP), Settings(300.0, max_lag=1000.0)
+    with pytest.warns(ConvergenceWarning, match="using 60% of each trajectory"):
+        convergence(series, settings, fractions=[0.6, 0.5], strides=[])
+    # Frames 200 fs apart miss the 100 fs relaxation.
+    with pytest.warns(ConvergenceWarning, match="using frames every 200 fs"):
+        convergence(series, settings, fractions=[], strides=[50, 40])
 
 
 def test_a_few_missing_frames_change_little() -> None:

@@ -24,16 +24,18 @@ class ResultWarning(UserWarning):
 def recorded_warnings() -> Iterator[list[str]]:
     """Collect the text of each `ResultWarning` instead of showing it.
 
-    The list is complete once the ``with`` block has ended. Other warnings are shown
-    as usual.
+    A repeated text is listed once. The list is complete once the ``with`` block has
+    ended. Other warnings are shown as usual.
     """
     messages: list[str] = []
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ResultWarning)
         yield messages
     for item in caught:
+        text = str(item.message)
         if issubclass(item.category, ResultWarning):
-            messages.append(str(item.message))
+            if text not in messages:
+                messages.append(text)
         else:
             warnings.warn_explicit(
                 item.message, item.category, item.filename, item.lineno

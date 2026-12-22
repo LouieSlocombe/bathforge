@@ -139,6 +139,27 @@ def test_a_time_column_does_not_change_the_results(config: Path) -> None:
     assert {p.name: p.read_bytes() for p in output.glob("*.csv")} == before
 
 
+def test_convergence_checks_are_saved(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.write_text(
+        config.read_text() + "fractions = [0.5, 0.75]\nstrides = [2]\n"
+        "highest_mode = 1000\n"
+    )
+    assert main(["analyse", str(config)]) == 0
+    output = config.parent / "results"
+    points = read_bath(output / "A").metadata["convergence"]
+    assert [(p["fraction"], p["timestep"]) for p in points] == [
+        (0.5, 5.0),
+        (0.75, 5.0),
+        (1.0, 10.0),
+    ]
+    assert points[1]["reorganisation_energy"] == pytest.approx(30.0, rel=0.02)
+    assert 0.0 < points[1]["difference"] < 0.1
+    assert "100% of each trajectory, frames every 10 fs: 30." in capsys.readouterr().out
+    assert load_config(output / "config.toml") == load_config(config)
+
+
 def test_missing_frames_are_reported(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -214,7 +235,10 @@ def test_the_quantum_correction_is_recorded(config: Path) -> None:
         ("[analysis]", "[analyses]", "one table"),
         ('["run1.csv", "run2.csv"]', "[]", "list of file names"),
         ("run1.csv", "missing.csv", "missing.csv"),
-        ('["run1.csv", "run2.csv"]', "[1]", "list of file names"),
+        ('["run1.csv", "run2.csv"]', "[1]", "wrong type of entry in files"),
+        ("modes = 4", "strides = [1.5]", "wrong type of entry in strides"),
+        ("modes = 4", "strides = [1]", "strides must be 2 or more"),
+        ("modes = 4", "fractions = [1.0]", "between 0 and 1"),
         ("[analysis]", "[analysis", "bath.toml is not valid TOML"),
     ],
 )

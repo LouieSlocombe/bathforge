@@ -94,7 +94,7 @@ def test_inputs_are_identified_by_their_contents(tmp_path: Path) -> None:
 
 
 def collect_three_warnings() -> list[str]:
-    """Raise two warnings about a result and an unrelated one."""
+    """Raise the same warning about a result twice, and an unrelated one."""
     with recorded_warnings() as messages:
         for _ in range(2):
             warnings.warn("unreliable", ResultWarning, stacklevel=1)
@@ -105,5 +105,5 @@ def collect_three_warnings() -> list[str]:
 def test_only_warnings_about_results_are_collected() -> None:
     with pytest.warns(DeprecationWarning, match="old") as shown:
         messages = collect_three_warnings()
-    assert messages == ["unreliable", "unreliable"]
+    assert messages == ["unreliable"]
     assert len(shown) == 1

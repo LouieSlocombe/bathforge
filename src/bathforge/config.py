@@ -30,6 +30,10 @@ class AnalysisConfig:
         correction: Quantum correction: ``harmonic`` or ``standard``.
         highest_mode: Highest vibration in the simulation, in cm^-1.
         max_missing: Largest fraction of the frames of a site that may be ``nan``.
+        fractions: Fractions of each trajectory to repeat the analysis with, as a
+            check of convergence. None by default.
+        strides: Frame spacings to repeat the analysis with, as multiples of
+            ``timestep``. None by default.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
@@ -49,12 +53,20 @@ class AnalysisConfig:
     correction: str = "harmonic"
     highest_mode: float = Settings.highest_mode
     max_missing: float = Settings.max_missing
+    fractions: tuple[float, ...] = ()
+    strides: tuple[int, ...] = ()
     drude: int = 0
     brownian: int = 0
     modes: int = 0
 
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
+        if any(not 0.0 < fraction < 1.0 for fraction in self.fractions):
+            msg = "fractions must lie between 0 and 1"
+            raise ValueError(msg)
+        if any(stride <= 1 for stride in self.strides):
+            msg = "strides must be 2 or more"
+            raise ValueError(msg)
         if min(self.drude, self.brownian, self.modes) < 0:
             msg = "drude, brownian and modes cannot be negative"
             raise ValueError(msg)
@@ -80,6 +92,8 @@ class AnalysisConfig:
 
 _TYPES: dict[str, type | tuple[type, ...]] = {
     "files": list,
+    "fractions": list,
+    "strides": list,
     "timestep": (int, float),
     "temperature": (int, float),
     "output": str,
@@ -95,6 +109,11 @@ _TYPES: dict[str, type | tuple[type, ...]] = {
     "drude": int,
     "brownian": int,
     "modes": int,
+}
+_ENTRIES: dict[str, type | tuple[type, ...]] = {
+    "files": str,
+    "fractions": (int, float),
+    "strides": int,
 }
 
 
@@ -129,10 +148,19 @@ def load_config(path: str | Path) -> AnalysisConfig:
         if not isinstance(value, _TYPES[key]) or isinstance(value, bool):
             msg = f"{path} has the wrong type of value for {key}: {value!r}"
             raise ValueError(msg)
-    if not table["files"] or not all(isinstance(f, str) for f in table["files"]):
+        if isinstance(value, list) and not all(
+            isinstance(entry, _ENTRIES[key]) and not isinstance(entry, bool)
+            for entry in value
+        ):
+            msg = f"{path} has the wrong type of entry in {key}: {value!r}"
+            raise ValueError(msg)
+    if not table["files"]:
         msg = f"{path} needs a list of file names in files"
         raise ValueError(msg)
-    values: dict[str, Any] = dict(table)
+    values: dict[str, Any] = {
+        key: tuple(value) if isinstance(value, list) else value
+        for key, value in table.items()
+    }
     base = path.parent.resolve()
     values["files"] = tuple(base / name for name in table["files"])
     values["output"] = base / table["output"]
@@ -149,7 +177,9 @@ def dump_config(config: AnalysisConfig) -> str:
         if isinstance(value, Path):
             value = str(value)
         elif isinstance(value, tuple):
-            value = [str(entry) for entry in value]
-        # Strings, numbers and lists of strings look the same in JSON and TOML.
+            value = [
+                str(entry) if isinstance(entry, Path) else entry for entry in value
+            ]
+        # Strings, numbers and lists of them look the same in JSON and TOML.
         lines.append(f"{item.name} = {json.dumps(value, ensure_ascii=False)}")
     return "\n".join(lines) + "\n"

@@ -59,6 +59,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if missing := bath.metadata["missing_frames"]:
             line += f"  ({missing} of {bath.metadata['frames']} frames missing)"
         print(line)
+        for point in bath.metadata["convergence"]:
+            print(
+                f"    {point['fraction']:.0%} of each trajectory, frames every "
+                f"{point['timestep']:g} fs: {point['reorganisation_energy']:.1f}, "
+                f"J differs by {point['difference']:.0%}"
+            )
     print(f"Results are in {config.output}")
     _print_warnings(baths)
     return 0

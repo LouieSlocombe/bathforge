@@ -25,6 +25,8 @@ from .units import nyquist_energy
 _MIN_BLOCKS = 4
 _MAX_BLOCKS_PER_TRAJECTORY = 20
 _DRIFT_PROBABILITY = 1e-3
+LARGEST_DIFFERENCE = 0.1
+"""Largest `ConvergencePoint.difference` that gives no warning."""
 
 
 class SamplingWarning(ResultWarning):
@@ -33,6 +35,10 @@ class SamplingWarning(ResultWarning):
 
 class DriftWarning(ResultWarning):
     """The mean energy gap changes along the trajectories."""
+
+
+class ConvergenceWarning(ResultWarning):
+    """The result still changes with the amount of data."""
 
 
 @dataclass(frozen=True)
@@ -228,6 +234,11 @@ def convergence(
 
     The longest lag stays the same throughout. A converged result has a small
     ``difference`` for the largest fraction and the smallest stride.
+
+    Warns:
+        ConvergenceWarning: If either of those is above `LARGEST_DIFFERENCE`. The
+            check is cautious, because the full data are closer to convergence than
+            any part of them.
     """
     lags = lag_count(series, settings.max_lag)
     fixed = dataclasses.replace(settings, max_lag=lags * series.timestep)
@@ -243,7 +254,24 @@ def convergence(
         difference = float(np.trapezoid(gap, full.energy[shared]))
         difference /= full.reorganisation_energy
         points.append(ConvergencePoint(fraction, part.timestep, density, difference))
+    lengths, spacings = points[: len(fractions)], points[len(fractions) :]
+    if lengths:
+        longest = max(lengths, key=lambda point: point.fraction)
+        _check(longest, f"using {longest.fraction:.0%} of each trajectory")
+    if spacings:
+        finest = min(spacings, key=lambda point: point.timestep)
+        _check(finest, f"using frames every {finest.timestep:g} fs")
     return points
+
+
+def _check(point: ConvergencePoint, change: str) -> None:
+    """Warn if a small reduction of the data changes the result too much."""
+    if point.difference > LARGEST_DIFFERENCE:
+        msg = (
+            f"{change} changes J by {point.difference:.0%} of the reorganisation "
+            "energy, so the result may not be converged"
+        )
+        warnings.warn(msg, ConvergenceWarning, stacklevel=3)
 
 
 def _transform(correlation: Correlation, settings: Settings) -> SpectralDensity:
