@@ -147,6 +147,7 @@ temperatures in K:
 | `bathforge.hamiltonian` | Site energies, couplings and transition dipoles of coupled sites |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
 | `bathforge.dynamics` | Classical dynamics with OpenMM |
+| `bathforge.dftb` | DFTB+ forces on atoms and on the point charges around them |
 | `bathforge.export` | Read and write results, and convert fits and coupled sites to QuTiP |
 
 J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many

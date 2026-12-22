@@ -1,0 +1,138 @@
+"""Energies and forces from DFTB+ for atoms surrounded by point charges.
+
+DFTB+ is called through its C interface, so nothing is written to disk between steps.
+That interface returns the forces on the QM atoms, but not those on the point charges.
+They follow from the net charges q_A of the QM atoms. DFTB+ couples a point charge Q_B
+to them by the sum over A of q_A Q_B / r_AB, and its energy is stationary with respect
+to the q_A, so the derivative of that sum with q_A held fixed is exact.
+"""
+
+import ctypes
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+import numpy as np
+
+from .series import FloatArray
+
+_DOUBLES = ctypes.POINTER(ctypes.c_double)
+
+
+@dataclass(frozen=True, eq=False)
+class Embedded:
+    """The result of a calculation with point charges, in atomic units.
+
+    Attributes:
+        energy: Energy in hartree. It leaves out the interaction of the point charges
+            with each other.
+        gradient: Derivative of the energy by each atom position, in hartree/bohr.
+        charge_gradient: Derivative by the position of each point charge.
+        charges: Net charge of each atom.
+    """
+
+    energy: float
+    gradient: FloatArray
+    charge_gradient: FloatArray
+    charges: FloatArray
+
+
+class DftbPlus:
+    """A DFTB+ calculation that is repeated for new positions.
+
+    DFTB+ stops the whole Python process if it finds a mistake in the input or if its
+    charges do not converge. Its output then explains why.
+
+    The DFTB+ package from conda-forge allows one calculation at a time in each process,
+    so close one before opening the next. Several molecules need several processes.
+    """
+
+    _in_use: ClassVar[bool] = False
+
+    def __init__(self, input_file: str | Path, output: str | Path) -> None:
+        """Read an input file in the HSD format of DFTB+.
+
+        Args:
+            input_file: It sets the elements, the parameters and the Hamiltonian. The
+                positions in it are replaced in every calculation. The system must not
+                be periodic.
+            output: File for the messages of DFTB+.
+        """
+        if DftbPlus._in_use:
+            msg = "close the other DFTB+ calculation in this process first"
+            raise RuntimeError(msg)
+        self._library = _load_library()
+        DftbPlus._in_use = True
+        self._handle = (ctypes.c_void_p * 1)()
+        tree = (ctypes.c_void_p * 1)()
+        name = ctypes.c_char_p(str(input_file).encode())
+        self._library.dftbp_init(self._handle, str(output).encode())
+        self._library.dftbp_get_input_from_file(self._handle, name, tree)
+        self._library.dftbp_process_input(self._handle, tree)
+        self._library.dftbp_input_final(tree)
+        self.atoms: int = self._library.dftbp_get_nr_atoms(self._handle)
+
+    def compute(
+        self, positions: FloatArray, charges: FloatArray, places: FloatArray
+    ) -> Embedded:
+        """Return the energy and its derivatives.
+
+        Args:
+            positions: Position of each atom in bohr, one per row.
+            charges: Point charges in units of e.
+            places: Position of each point charge in bohr, one per row.
+        """
+        if positions.shape != (self.atoms, 3) or places.shape != (charges.size, 3):
+            msg = f"{self.atoms} atoms and {charges.size} charges need x, y, z rows"
+            raise ValueError(msg)
+        library, handle = self._library, self._handle
+        library.dftbp_set_coords(handle, _pointer(_copy(positions)))
+        # The header calls this function dftbp_set_external_charge, but the library
+        # does not have that name.
+        library.dftbp_set_external_charges(
+            handle, charges.size, _pointer(_copy(places)), _pointer(_copy(charges))
+        )
+        energy = ctypes.c_double()
+        gradient, net = np.zeros((self.atoms, 3)), np.zeros(self.atoms)
+        library.dftbp_get_energy(handle, ctypes.byref(energy))
+        library.dftbp_get_gradients(handle, _pointer(gradient))
+        library.dftbp_get_gross_charges(handle, _pointer(net))
+        return Embedded(
+            energy.value, gradient, _pull(positions, net, charges, places), net
+        )
+
+    def close(self) -> None:
+        """Free the memory held by DFTB+. No calculation is possible afterwards."""
+        self._library.dftbp_final(self._handle)
+        DftbPlus._in_use = False
+
+
+def _pull(
+    positions: FloatArray, net: FloatArray, charges: FloatArray, places: FloatArray
+) -> FloatArray:
+    """Return the derivative of the Coulomb energy by the point charge positions."""
+    apart = places[:, None, :] - positions[None, :, :]
+    distance = np.sqrt((apart**2).sum(axis=2))
+    strength = charges[:, None] * net / distance**3
+    gradient: FloatArray = -np.einsum("ba,bax->bx", strength, apart)
+    return gradient
+
+
+def _load_library() -> ctypes.CDLL:
+    """Load the DFTB+ library from the Conda environment."""
+    suffix = ".dylib" if sys.platform == "darwin" else ".so"
+    path = Path(sys.prefix) / "lib" / f"libdftbplus{suffix}"
+    library = ctypes.CDLL(str(path))
+    library.dftbp_get_nr_atoms.restype = ctypes.c_int
+    return library
+
+
+def _copy(values: FloatArray) -> FloatArray:
+    """Return the values in the memory layout that C expects."""
+    return np.ascontiguousarray(values, dtype=np.float64)
+
+
+def _pointer(values: FloatArray) -> object:
+    """Return a pointer to the first value."""
+    return values.ctypes.data_as(_DOUBLES)
