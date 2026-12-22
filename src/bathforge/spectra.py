@@ -6,15 +6,23 @@ lineshape averaged over its sites. That treatment ignores relaxation between
 excitons, so it leaves out lifetime broadening.
 """
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .provenance import ResultWarning
 from .series import FloatArray
 from .spectral import SpectralDensity, fourier_integrals, thermal_weight
 from .units import HBAR, thermal_energy
+
+_LARGEST_REMAINDER = 1e-3
+
+
+class LineshapeWarning(ResultWarning):
+    """The time grid ends before the lineshape has decayed."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -29,11 +37,16 @@ class Spectrum:
         absorption: Lineshape whose integral is the total squared transition dipole.
         fluorescence: Lineshape whose integral is the thermally averaged squared
             transition dipole.
+        absorption_error: Standard error of the absorption from sampling disorder, if
+            it was sampled.
+        fluorescence_error: The same for the fluorescence.
     """
 
     energy: FloatArray
     absorption: FloatArray
     fluorescence: FloatArray
+    absorption_error: FloatArray | None = None
+    fluorescence_error: FloatArray | None = None
 
 
 @dataclass(frozen=True)
@@ -45,13 +58,46 @@ class TimeGrid:
             transition.
         length: Total time in fs. It must be long enough for the lineshape function
             to decay, or the spectrum shows ripples.
-        broadening: Extra Gaussian broadening (standard deviation) in cm^-1, for
-            static disorder. It also damps modes that never decay.
+        broadening: Extra Gaussian broadening (standard deviation) in cm^-1. It also
+            damps modes that never decay. It describes static disorder correctly only
+            for single or uncoupled sites, because every exciton gets the same width.
+            An exciton shared by several sites averages over their disorder and is
+            narrower; use `disordered_spectrum` for that.
     """
 
     step: float = 1.0
     length: float = 2000.0
     broadening: float = 0.0
+
+
+@dataclass(frozen=True)
+class DisorderSampling:
+    """Independent Gaussian disorder of each site energy, and how to sample it.
+
+    Attributes:
+        widths: Standard deviation of each site energy in cm^-1, such as
+            `bathforge.disorder.Disorder.width`.
+        samples: Number of samples.
+        seed: Seed of the random numbers.
+    """
+
+    widths: tuple[float, ...]
+    samples: int
+    seed: int
+
+    def __post_init__(self) -> None:
+        """Reject widths and samples that cannot give an average with an error."""
+        if self.samples < 2:  # noqa: PLR2004
+            msg = f"at least 2 samples are needed, got {self.samples}"
+            raise ValueError(msg)
+        if not all(width >= 0.0 for width in self.widths):
+            msg = f"widths of the disorder must be zero or more, got {self.widths}"
+            raise ValueError(msg)
+
+    def offsets(self) -> FloatArray:
+        """Return an offset for each sample and site, in cm^-1."""
+        noise = np.random.default_rng(self.seed)
+        return noise.normal(size=(self.samples, len(self.widths))) * self.widths
 
 
 def lineshape_function(
@@ -119,34 +165,126 @@ def exciton_spectrum(
         dipoles: Transition dipole vector of each site, one per row.
         grid: Times to use; see `TimeGrid`.
     """
-    sites = len(densities)
-    if hamiltonian.shape != (sites, sites) or dipoles.shape != (sites, 3):
-        msg = f"{sites} sites need a {sites}x{sites} Hamiltonian and {sites}x3 dipoles"
-        raise ValueError(msg)
-    if not np.allclose(hamiltonian, hamiltonian.T):
-        msg = "the Hamiltonian must be symmetric"
-        raise ValueError(msg)
-    grid = grid or TimeGrid()
-    times = np.arange(round(grid.length / grid.step)) * grid.step
-    energies, states = np.linalg.eigh(hamiltonian)
-    overlap = states.T**4
-    g = overlap @ [lineshape_function(d, temperature, times) for d in densities]
-    lams = overlap @ [density.reorganisation_energy for density in densities]
-    strengths = ((states.T @ dipoles) ** 2).sum(axis=1)
-    relaxed = energies - lams
-    weights = np.exp(-(relaxed - relaxed.min()) / thermal_energy(temperature))
-    weights /= weights.sum()
-
-    centre = float(energies.mean())
-    damping = 0.5 * (grid.broadening * times / HBAR) ** 2
-    turn = 1j * times / HBAR
-    absorbed = np.exp(-turn * (energies - centre)[:, None] - g - damping)
-    emitted = np.exp(
-        -turn * (energies - 2.0 * lams - centre)[:, None] - g.conj() - damping
-    )
-    offset, absorption = _transform(strengths @ absorbed, grid.step)
-    _, fluorescence = _transform((weights * strengths) @ emitted, grid.step)
+    system = _System(densities, temperature, dipoles, grid or TimeGrid())
+    system.check(hamiltonian)
+    centre = float(np.trace(hamiltonian)) / len(hamiltonian)
+    absorbed, emitted = system.signals(hamiltonian, centre)
+    offset, absorption = _transform(absorbed, system.grid.step)
+    _, fluorescence = _transform(emitted, system.grid.step)
     return Spectrum(centre + offset, absorption, fluorescence)
+
+
+def disordered_spectrum(  # noqa: PLR0913
+    densities: Sequence[SpectralDensity],
+    temperature: float,
+    hamiltonian: FloatArray,
+    dipoles: FloatArray,
+    disorder: DisorderSampling,
+    *,
+    grid: TimeGrid | None = None,
+) -> Spectrum:
+    """Average the spectra of coupled sites over static disorder.
+
+    Each sample adds an offset to every site energy. Couplings stay fixed.
+
+    Args:
+        densities: Spectral density of each site.
+        temperature: Temperature in K.
+        hamiltonian: Mean vertical site energies on the diagonal and couplings off it,
+            in cm^-1.
+        dipoles: Transition dipole vector of each site, one per row.
+        disorder: Widths of the disorder and how to sample them.
+        grid: Times to use; see `TimeGrid`.
+
+    Returns:
+        The mean over the samples, with its standard error.
+    """
+    if len(disorder.widths) != len(densities):
+        msg = f"{len(densities)} sites need as many widths of the disorder"
+        raise ValueError(msg)
+    system = _System(densities, temperature, dipoles, grid or TimeGrid())
+    system.check(hamiltonian)
+    centre = float(np.trace(hamiltonian)) / len(hamiltonian)
+    samples = disorder.samples
+    mean = np.zeros((2, 4 * system.times.size))
+    square = np.zeros_like(mean)
+    energy: FloatArray = np.zeros(mean.shape[1])
+    for offset in disorder.offsets():
+        signals = system.signals(hamiltonian + np.diag(offset), centre)
+        lines = [_transform(signal, system.grid.step) for signal in signals]
+        energy = centre + lines[0][0]
+        values = np.array([line for _, line in lines])
+        mean += values / samples
+        square += values**2 / samples
+    error = np.sqrt(np.maximum(square - mean**2, 0.0) / (samples - 1))
+    return Spectrum(energy, mean[0], mean[1], error[0], error[1])
+
+
+class _System:
+    """Sites with fixed baths and dipoles, for any Hamiltonian."""
+
+    def __init__(
+        self,
+        densities: Sequence[SpectralDensity],
+        temperature: float,
+        dipoles: FloatArray,
+        grid: TimeGrid,
+    ) -> None:
+        """Compute the lineshape function of each site once."""
+        self.grid = grid
+        self.dipoles = dipoles
+        self.thermal = thermal_energy(temperature)
+        self.times = np.arange(round(grid.length / grid.step)) * grid.step
+        self.lams = np.array([d.reorganisation_energy for d in densities])
+        self.g = np.array(
+            [lineshape_function(d, temperature, self.times) for d in densities]
+        )
+        self.damping = 0.5 * (grid.broadening * self.times / HBAR) ** 2
+
+    def check(self, hamiltonian: FloatArray) -> None:
+        """Reject a Hamiltonian that does not fit the sites, and warn of ripples."""
+        sites = len(self.lams)
+        if hamiltonian.shape != (sites, sites) or self.dipoles.shape != (sites, 3):
+            shape = f"{sites}x{sites}"
+            msg = f"{sites} sites need a {shape} Hamiltonian and {sites}x3 dipoles"
+            raise ValueError(msg)
+        if not np.allclose(hamiltonian, hamiltonian.T):
+            msg = "the Hamiltonian must be symmetric"
+            raise ValueError(msg)
+        overlap = np.linalg.eigh(hamiltonian)[1].T ** 4
+        left = np.exp(-(overlap @ self.g.real)[:, -1] - self.damping[-1]).max()
+        if left > _LARGEST_REMAINDER:
+            msg = (
+                f"{left:.1%} of the lineshape is left after {self.grid.length:g} fs, "
+                "which causes ripples; use a longer time grid or more broadening"
+            )
+            warnings.warn(msg, LineshapeWarning, stacklevel=3)
+
+    def signals(
+        self, hamiltonian: FloatArray, centre: float
+    ) -> tuple[NDArray[np.complexfloating], NDArray[np.complexfloating]]:
+        """Return the absorption and fluorescence signals in time.
+
+        Args:
+            hamiltonian: Vertical site energies and couplings in cm^-1.
+            centre: Energy in cm^-1 that counts as zero frequency.
+        """
+        energies, states = np.linalg.eigh(hamiltonian)
+        overlap = states.T**4
+        g, lams = overlap @ self.g, overlap @ self.lams
+        strengths = ((states.T @ self.dipoles) ** 2).sum(axis=1)
+        relaxed = energies - lams
+        weights = np.exp(-(relaxed - relaxed.min()) / self.thermal)
+        weights /= weights.sum()
+        turn = 1j * self.times / HBAR
+        absorbed = np.exp(-turn * (energies - centre)[:, None] - g - self.damping)
+        emitted = np.exp(
+            -turn * (energies - 2.0 * lams - centre)[:, None] - g.conj() - self.damping
+        )
+        return (
+            np.asarray(strengths @ absorbed),
+            np.asarray((weights * strengths) @ emitted),
+        )
 
 
 def _transform(

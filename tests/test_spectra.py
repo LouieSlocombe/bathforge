@@ -8,7 +8,10 @@ import pytest
 from bathforge.models import DrudeLorentz, UnderdampedBrownian, evaluate
 from bathforge.series import FloatArray
 from bathforge.spectra import (
+    DisorderSampling,
+    LineshapeWarning,
     TimeGrid,
+    disordered_spectrum,
     exciton_spectrum,
     lineshape_function,
     spectrum,
@@ -96,8 +99,72 @@ def test_coupling_moves_strength_to_the_bright_exciton() -> None:
     assert centre - down == pytest.approx(LAM, rel=0.02)
 
 
+def test_shared_excitons_average_over_disorder() -> None:
+    narrow = evaluate([DrudeLorentz(2.0, 200.0)], GRID)
+    parallel = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    disorder = DisorderSampling((100.0, 100.0), 1500, 7)
+    grid = TimeGrid(4.0, 3000.0, broadening=20.0)
+
+    def added_width(coupling: float) -> float:
+        """Return the width that disorder adds to the bright line."""
+        matrix = 12500.0 * np.eye(2) + coupling * (1.0 - np.eye(2))
+        variances = []
+        for result in (
+            exciton_spectrum([narrow, narrow], 300.0, matrix, parallel, grid),
+            disordered_spectrum(
+                [narrow, narrow], 300.0, matrix, parallel, disorder, grid=grid
+            ),
+        ):
+            # The other exciton lies 600 cm^-1 above the bright one.
+            near = np.abs(result.energy - 12500.0 - coupling) < 380.0
+            x, line = result.energy[near], result.absorption[near]
+            area, mean = moments(x, line)
+            variances.append(moments(x, line * (x - mean) ** 2)[0] / area)
+        return math.sqrt(variances[1] - variances[0])
+
+    # Sampling the lower eigenvalue directly gives 72 cm^-1, slightly above
+    # 100/sqrt(2), because disorder also changes the splitting.
+    assert added_width(-300.0) == pytest.approx(72.0, abs=4.0)
+    assert added_width(0.0) == pytest.approx(100.0, abs=5.0)
+
+
+def test_disorder_of_uncoupled_sites_is_a_broadening() -> None:
+    sites = np.diag([12300.0, 12700.0])
+    dipoles = np.array([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    disorder = DisorderSampling((100.0, 100.0), 800, 3)
+    grid = TimeGrid(2.0, 1500.0)
+    sampled = disordered_spectrum(
+        [BATH, BATH], 300.0, sites, dipoles, disorder, grid=grid
+    )
+    broad = TimeGrid(2.0, 1500.0, broadening=100.0)
+    exact = exciton_spectrum([BATH, BATH], 300.0, sites, dipoles, broad)
+    assert sampled.energy == pytest.approx(exact.energy)
+    assert sampled.absorption_error is not None
+    line = exact.absorption > 0.05 * exact.absorption.max()
+    ratio = (sampled.absorption - exact.absorption)[line]
+    ratio /= sampled.absorption_error[line]
+    assert np.abs(ratio).max() < 4.0
+    again = disordered_spectrum(
+        [BATH, BATH], 300.0, sites, dipoles, disorder, grid=grid
+    )
+    assert (again.absorption == sampled.absorption).all()
+
+
+def test_a_short_time_grid_gives_a_warning() -> None:
+    with pytest.warns(LineshapeWarning, match="is left after 50 fs"):
+        spectrum(BATH, 300.0, 12500.0, TimeGrid(1.0, 50.0))
+
+
 def test_inconsistent_sites_are_rejected() -> None:
     dipoles = np.ones((2, 3))
+    with pytest.raises(ValueError, match="at least 2 samples"):
+        DisorderSampling((1.0,), 1, 0)
+    with pytest.raises(ValueError, match="zero or more"):
+        DisorderSampling((-1.0,), 5, 0)
+    with pytest.raises(ValueError, match="as many widths"):
+        disordered_spectrum(
+            [BATH, BATH], 300.0, np.eye(2), dipoles, DisorderSampling((1.0,), 5, 0)
+        )
     with pytest.raises(ValueError, match="2 sites need"):
         exciton_spectrum([BATH, BATH], 300.0, np.eye(3), dipoles)
     with pytest.raises(ValueError, match="symmetric"):
