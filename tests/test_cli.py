@@ -48,6 +48,7 @@ def test_analysis_runs_from_a_file(
         "B.csv",
         "B.json",
         "config.toml",
+        "manifest.txt",
     ]
     bath = read_bath(output / "B")
     assert bath.density.reorganisation_energy == pytest.approx(15.0, rel=0.02)
@@ -85,6 +86,39 @@ def test_results_are_not_overwritten_by_accident(
     assert main(["analyse", str(config)]) == 0
     assert main(["analyse", str(config)]) == 1
     assert "already holds results" in capsys.readouterr().err
+
+
+def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
+    assert main(["analyse", str(config)]) == 0
+    output = config.parent / "results"
+    (output / "notes.csv").write_text("mine")
+    (output / "A-copy.json").write_text((output / "A.json").read_text())
+    outside = config.parent / "run1.csv"
+    with (output / "manifest.txt").open("a") as manifest:
+        manifest.write("../run1.csv\n")
+
+    broken = config.read_text().replace("max_lag = 1500.0", "max_lag = 1e9")
+    working = config.read_text()
+    config.write_text(broken)
+    assert main(["analyse", str(config), "--overwrite"]) == 1
+    assert (output / "A.json").exists()
+
+    config.write_text(working)
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        path.write_text(path.read_text().replace("A B", "C B"))
+    assert main(["analyse", str(config), "--overwrite"]) == 0
+    assert sorted(p.name for p in output.iterdir()) == [
+        "A-copy.json",
+        "B.csv",
+        "B.json",
+        "C.csv",
+        "C.json",
+        "config.toml",
+        "manifest.txt",
+        "notes.csv",
+    ]
+    assert outside.exists()
 
 
 def test_fit_and_modes_are_optional(config: Path) -> None:

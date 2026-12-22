@@ -3,7 +3,9 @@
 import hashlib
 import platform
 import re
+from collections.abc import Sequence
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from .analysis import estimate
@@ -14,6 +16,7 @@ from .series import GapSeries, read_gaps
 from .spectral import autocorrelation, lag_count
 
 _SAFE_NAME = re.compile(r"\w[\w.+-]*")
+_MANIFEST = "manifest.txt"
 
 
 def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str, Bath]:
@@ -21,11 +24,13 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
 
     The output directory gets ``<site>.csv`` and ``<site>.json`` for each site, and
     ``config.toml``, which repeats the run. Each JSON file records the software
-    versions and a checksum of every input file.
+    versions and a checksum of every input file. ``manifest.txt`` lists the site
+    files, so that a later run with ``overwrite`` can remove those it does not replace.
 
     Args:
         config: What to analyse and how.
-        overwrite: Replace the results of an earlier run.
+        overwrite: Replace the results of an earlier run, once this one has succeeded.
+            Files that bathforge did not write are kept.
 
     Returns:
         The bath of each site.
@@ -51,11 +56,25 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     baths = {
         name: _analyse_site(series, config, metadata) for name, series in sites.items()
     }
-    config.output.mkdir(parents=True, exist_ok=True)
+    _start_output(
+        config.output, [f"{name}{end}" for name in baths for end in (".csv", ".json")]
+    )
     for name, bath in baths.items():
         write_bath(bath, config.output / name)
     record.write_text(dump_config(config), encoding="utf-8")
     return baths
+
+
+def _start_output(directory: Path, names: Sequence[str]) -> None:
+    """Remove the files of an earlier run and record the names of the new ones."""
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = directory / _MANIFEST
+    if manifest.exists():
+        for name in manifest.read_text(encoding="utf-8").splitlines():
+            # An edited manifest must not reach files outside the directory.
+            if _SAFE_NAME.fullmatch(name):
+                (directory / name).unlink(missing_ok=True)
+    manifest.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
 
 
 def _analyse_site(
