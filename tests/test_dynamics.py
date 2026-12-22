@@ -280,3 +280,15 @@ def test_mistakes_are_explained(
     path.write_text(path.read_text().replace(old, new))
     with pytest.raises(ValueError, match=message):
         load_dynamics_config(path)
+
+
+def test_a_run_finishes_on_the_cpu_platform(prepared: Path, tmp_path: Path) -> None:
+    # The other tests use the Reference platform, which repeats a run exactly.
+    path = write_config(prepared, tmp_path)
+    text = path.read_text()
+    assert 'platform = "Reference"' in text
+    path.write_text(text.replace('platform = "Reference"', 'platform = "CPU"'))
+    config = load_dynamics_config(path)
+    files = run_dynamics(config)
+    assert [file.name for file in files] == [f"frames-0000{i}.dcd" for i in (1, 2, 3)]
+    assert (config.output / "config.toml").exists()
