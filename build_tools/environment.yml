@@ -5,5 +5,16 @@ channels:
   - nodefaults
 
 dependencies:
-  - python>=3.14
+  - python=3.14
   - pip>=25.1
+  # Analysis
+  - numpy>=2.3
+  - scipy>=1.16
+  - qutip>=5.2
+  # Simulation: 8.5 is the first OpenMM release with PythonForce
+  - openmm>=8.5
+  - pdbfixer
+  - ambertools
+  # Quantum chemistry
+  - dftbplus>=26.1
+  - pyscf

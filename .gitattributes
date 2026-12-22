@@ -3,4 +3,3 @@
 *.sh text eol=lf
 *.traj binary
 
-uv.lock linguist-generated=true

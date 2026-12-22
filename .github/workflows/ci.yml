@@ -16,12 +16,17 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
-  lint:
-    name: Lint and type check
+  check:
+    name: Lint, type check and test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
+
+    defaults:
+      run:
+        # A login shell activates the Conda environment.
+        shell: bash -leo pipefail {0}
 
     steps:
       - name: Check out the repository
@@ -29,90 +34,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Create the Conda environment
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: build_tools/environment.yml
+          cache-environment: true
 
-      - name: Install the project
-        run: uv sync --locked
+      - name: Install the package and its development tools
+        run: python -m pip install --group dev -e .
 
       - name: Run the pre-commit hooks
-        run: uv run --locked prek run --all-files --show-diff-on-failure
+        run: prek run --all-files --show-diff-on-failure
 
       - name: Type check
-        run: uv run --locked mypy
+        run: mypy
 
-  test:
-    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }}, ${{ matrix.resolution }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.14"]
-        resolution: [locked]
-        include:
-          # The oldest dependency versions allowed by pyproject.toml.
-          - os: ubuntu-latest
-            python-version: "3.14"
-            resolution: lowest-direct
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Test with the locked dependencies
-        if: matrix.resolution == 'locked'
-        run: uv run --locked --no-default-groups --group test pytest
-
-      - name: Test with the oldest allowed dependencies
-        if: matrix.resolution == 'lowest-direct'
-        run: uv run --resolution lowest-direct --no-default-groups --group test pytest
-
-  build:
-    name: Build distributions
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-
-      - name: Build the sdist and wheel
-        run: uv build --no-sources
-
-      - name: Smoke test the wheel
-        run: uv run --isolated --no-project --with dist/*.whl bathforge --version
-
-      - name: Smoke test the sdist
-        run: uv run --isolated --no-project --with dist/*.tar.gz python -m bathforge --version
-
-  all-green:
-    name: All checks passed
-    if: always()
-    needs: [lint, test, build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-
-    steps:
-      - name: Fail if any required job did not succeed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      - name: Test
+        run: pytest
