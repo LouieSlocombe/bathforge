@@ -232,6 +232,37 @@ def jackknife(
     return [Correlation(values, series.timestep) for values in reduced]
 
 
+def mean_error(series: GapSeries, max_lag: float | None = None) -> float:
+    """Return the standard error of the mean energy gap in cm^-1.
+
+    One estimate comes from blocks of the trajectories. With two or more trajectories,
+    a second one comes from the differences between them, which also show motion slower
+    than a trajectory. The larger is returned, which is cautious for few trajectories.
+
+    Args:
+        series: Energy gaps of one site.
+        max_lag: Longest lag in fs used for J(w). It sets the length of the blocks.
+    """
+    lags = lag_count(series, max_lag)
+    blocks = [
+        replica[start:stop]
+        for replica in series.replicas
+        for start, stop in itertools.pairwise(block_edges(replica.size, lags))
+    ]
+    errors = []
+    for parts in (blocks, series.replicas):
+        sums = np.array([np.nansum(part) for part in parts])
+        counts = np.array([np.count_nonzero(~np.isnan(part)) for part in parts])
+        left = counts.sum() - counts
+        if len(parts) > 1 and left.all():
+            means = (sums.sum() - sums) / left
+            errors.append(float(np.sqrt(len(parts) - 1) * np.std(means)))
+    if not errors:
+        msg = "the error of the mean needs longer trajectories or a shorter max_lag"
+        raise ValueError(msg)
+    return max(errors)
+
+
 def fit_errors(series: GapSeries, settings: Settings, fitted: Fit) -> Fit:
     """Add standard errors to the parameters of a fit to the series.
 

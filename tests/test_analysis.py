@@ -16,6 +16,7 @@ from bathforge.analysis import (
     drift,
     estimate,
     fit_errors,
+    mean_error,
 )
 from bathforge.models import FitWarning, fit, fit_quietly
 from bathforge.series import FloatArray, GapSeries
@@ -89,6 +90,23 @@ def test_blocks_add_up_to_the_whole() -> None:
     x = np.random.default_rng(2).normal(size=100)
     parts = sum(lagged_products(x, a, a + 25, 30) for a in range(0, 100, 25))
     assert parts == pytest.approx(lagged_products(x, 0, 100, 30))
+
+
+@pytest.mark.parametrize("offset", [0.0, 60.0])
+def test_errors_of_the_mean_match_the_spread(offset: float) -> None:
+    # An offset stands for motion slower than a trajectory, which blocks cannot see.
+    rng = np.random.default_rng(59)
+    gaps = drude_gaps(rng, frames=3000, replicas=8 * 60)
+    results = []
+    for first in range(0, len(gaps), 8):
+        moved = [gap + rng.normal(0.0, offset) for gap in gaps[first : first + 8]]
+        series = GapSeries(tuple(moved), TIMESTEP)
+        results.append((series.mean, mean_error(series, 1000.0)))
+    means, errors = np.transpose(results)
+    claimed = math.sqrt(np.mean(errors**2))
+    assert 0.8 < claimed / means.std() < 1.5
+    with pytest.raises(ValueError, match="error of the mean"):
+        mean_error(GapSeries(gaps[:1], TIMESTEP), 10000.0)
 
 
 def test_parameter_errors_match_the_spread_of_independent_trajectories() -> None:

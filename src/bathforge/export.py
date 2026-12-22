@@ -14,7 +14,10 @@ from .spectral import SpectralDensity
 from .units import HBAR, thermal_energy
 
 if TYPE_CHECKING:
+    from qutip import Qobj
     from qutip.core.environment import BosonicEnvironment
+
+    from .hamiltonian import ExcitonHamiltonian
 
 QUTIP_TIME_UNIT = HBAR
 """Length in fs of one time unit in a QuTiP calculation with energies in cm^-1."""
@@ -150,3 +153,31 @@ def qutip_environments(
                 msg = f"QuTiP has no analytic environment for {type(term).__name__}"
                 raise TypeError(msg)
     return environments
+
+
+def qutip_system(
+    hamiltonian: ExcitonHamiltonian, baths: Mapping[str, Bath]
+) -> tuple[Qobj, list[tuple[BosonicEnvironment, Qobj]]]:
+    """Return a QuTiP Hamiltonian and the environments of its sites, for HEOM.
+
+    Energies are in cm^-1 with hbar = k_B = 1, as for `qutip_environments`. Each
+    environment comes with the operator that couples it to the system. Choose an
+    expansion for it, such as ``environment.approximate("matsubara", Nk=2)``, before
+    giving the pair to ``HEOMSolver``. The states are single excitations of each site.
+
+    Args:
+        hamiltonian: Site energies and couplings.
+        baths: Bath of each site, with a fit.
+    """
+    from qutip import Qobj, basis  # noqa: PLC0415
+
+    hamiltonian.check_sites(baths)
+    pairs = []
+    for index, (name, bath) in enumerate(baths.items()):
+        if bath.fit is None:
+            msg = f"the bath of {name} has no fit; set drude or brownian"
+            raise ValueError(msg)
+        projector = basis(len(baths), index).proj()
+        environments = qutip_environments(bath.fit.terms, bath.temperature)
+        pairs += [(environment, projector) for environment in environments]
+    return Qobj(hamiltonian.matrix), pairs

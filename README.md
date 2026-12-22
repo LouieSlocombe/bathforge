@@ -99,8 +99,9 @@ temperatures in K:
 | `bathforge.correlations` | Correlations between the fluctuations of different sites |
 | `bathforge.disorder` | Slow disorder that J(ω) leaves out |
 | `bathforge.models` | Fit analytic terms and compute discrete modes |
+| `bathforge.hamiltonian` | Site energies, couplings and transition dipoles of coupled sites |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
-| `bathforge.export` | Read and write results, and convert fits to QuTiP |
+| `bathforge.export` | Read and write results, and convert fits and coupled sites to QuTiP |
 
 J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many
 papers and codes, including QuTiP, use a J(ω) that is larger by a factor of π. The

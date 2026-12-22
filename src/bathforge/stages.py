@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from .analysis import convergence, estimate, fit_errors
+from .analysis import convergence, estimate, fit_errors, mean_error
 from .config import AnalysisConfig, dump_config
 from .correlations import SiteCorrelations, correlate_sites
 from .disorder import slow_disorder
@@ -167,6 +167,7 @@ def _analyse_site(
             "frames": series.frames,
             "missing_frames": series.missing,
             "mean_gap": series.mean,
+            "mean_gap_error": mean_error(series, config.max_lag),
             "blocks": result.blocks,
             "disorder": disorder,
             "convergence": [
