@@ -302,6 +302,7 @@ def test_the_quantum_correction_is_recorded(config: Path) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
+        ("temperature = 300.0\n", "", "is missing: temperature"),
         ("timestep = 5\n", "", "missing: timestep"),
         ('unit = "cm-1"\n', "", "missing: unit"),
         ("modes = 4", 'correction = "standard"', "need correction = 'harmonic'"),
@@ -314,7 +315,9 @@ def test_the_quantum_correction_is_recorded(config: Path) -> None:
         ("[analysis]", "analysis = 1\n[analysis.x]", "is not valid TOML"),
         ("[analysis]", "", "unknown table or setting: files"),
         ('["run1.csv", "run2.csv"]', "[]", "at least one file name"),
-        ("modes = 4", 'snapshots = ["run1.csv"]', "must be given together"),
+        ("modes = 4", 'snapshots = ["run1.csv"]', "missing: snapshot_spacing"),
+        ("modes = 4", "snapshot_spacing = 1e5", "snapshot_spacing needs snapshots"),
+        ('"run1.csv", "run2.csv"', '"run1.h5"', "unit has no effect"),
         ("run1.csv", "missing.csv", "missing.csv"),
         ('["run1.csv", "run2.csv"]', "[1]", "wrong type of value for files"),
         ("modes = 4", "strides = [1.5]", "wrong type of value for strides"),

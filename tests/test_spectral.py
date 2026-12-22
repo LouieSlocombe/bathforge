@@ -261,7 +261,7 @@ def test_impossible_times_are_rejected(tmp_path: Path) -> None:
         read(np.append(even[:20], even[15:35]))
     with pytest.raises(ValueError, match="after frame 10"):
         read(np.where(even == 50.0, math.nan, even))
-    with pytest.raises(ValueError, match="every 0 fs"):
+    with pytest.raises(ValueError, match="after frame 1"):
         read(np.zeros(40))
     with pytest.raises(ValueError, match="column frame rises by 1 "):
         read(np.arange(40.0), "frame A")

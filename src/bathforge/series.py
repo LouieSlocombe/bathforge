@@ -9,13 +9,12 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from .frames import EVEN, FrameData, frame_spacing, is_frame_file, read_frames
 from .units import energy_factor, time_factor
 
 FloatArray = NDArray[np.floating]
 
 _MIN_FRAMES = 2
-_EVEN = 0.01
-"""Relative variation allowed between time steps that count as equal."""
 _MIN_RAMP = 10
 """Fewest frames for which a column of energies cannot rise evenly by chance."""
 
@@ -124,30 +123,35 @@ class GapSeries:
 
 def read_gaps(
     paths: Sequence[str | Path],
-    timestep: float,
+    timestep: float | None = None,
     unit: str = "cm-1",
     time_column: str | None = None,
     time_unit: str = "fs",
 ) -> dict[str, GapSeries]:
     """Read excitation energies for one or more sites.
 
-    Each file is one trajectory with one row per frame and one column per site.
-    ``.npy`` files hold a one- or two-dimensional array. Any other file is read as
+    Files that end in ``.h5`` or ``.hdf5`` have the layout described in
+    `bathforge.frames`. They hold their own units, times and site names, and several
+    files can hold the parts of one trajectory.
+
+    Any other file is one trajectory with one row per frame and one column per site.
+    ``.npy`` files hold a one- or two-dimensional array. The rest are read as
     text with columns separated by commas or white space; ``#`` starts a comment,
     and a first row that is not numeric names the sites. The entry ``nan`` marks a
     frame without an energy.
 
-    A column of times is checked against ``timestep`` and left out. It is recognised
-    by the name ``time`` in any case, by ``time_column``, or because it rises by
-    ``timestep`` in every frame. A column that rises evenly by any other amount is an
-    error, because it cannot be an energy.
+    In these tables, a column of times is checked against ``timestep`` and left out.
+    It is recognised by the name ``time`` in any case, by ``time_column``, or because
+    it rises by ``timestep`` in every frame. A column that rises evenly by any other
+    amount is an error, because it cannot be an energy.
 
     Args:
-        paths: One file per trajectory. All must have the same sites.
-        timestep: Time between frames in fs.
-        unit: Energy unit used in the files.
+        paths: Files with the same sites.
+        timestep: Time between frames in fs. HDF5 files do not need it, but are
+            checked against it if it is given.
+        unit: Energy unit used in the tables.
         time_column: Name of the column that holds times, if it is not ``time``.
-        time_unit: Unit of the times in the files: ``fs``, ``ps`` or ``ns``.
+        time_unit: Unit of the times in the tables: ``fs``, ``ps`` or ``ns``.
 
     Returns:
         A series for each site, keyed by site name (``site1``, ``site2``, ... when
@@ -156,19 +160,44 @@ def read_gaps(
     if not paths:
         msg = "no energy-gap files were given"
         raise ValueError(msg)
-    times = _TimeColumn(timestep, time_column, time_factor(time_unit))
-    tables = [times.remove(path, *_read_table(Path(path))) for path in paths]
-    names = tables[0][0]
-    for path, (other, _) in zip(paths, tables, strict=True):
-        if other != names:
-            msg = f"{path} has sites {other}, but {paths[0]} has {names}"
+    stored = read_frames(path for path in paths if is_frame_file(path))
+    tables = [path for path in paths if not is_frame_file(path)]
+    if timestep is None:
+        if tables:
+            msg = f"{tables[0]} needs a timestep, because it is not an HDF5 file"
             raise ValueError(msg)
+        timestep = stored[0].timestep
+    times = _TimeColumn(timestep, time_column, time_factor(time_unit))
+    factor = energy_factor(unit)
+    trajectories = []
+    for path in tables:
+        names, data = times.remove(path, *_read_table(Path(path)))
+        trajectories.append((str(path), names, data * factor))
+    trajectories += [_stored_gaps(data, timestep) for data in stored]
+    first, names, _ = trajectories[0]
+    for label, other, _ in trajectories:
+        if other != names:
+            msg = f"{label} has sites {other}, but {first} has {names}"
+            raise ValueError(msg)
+    labels = [label for label, _, _ in trajectories]
     return {
         name: GapSeries.from_arrays(
-            [data[:, i] for _, data in tables], timestep, unit, [str(p) for p in paths]
+            [data[:, i] for *_, data in trajectories], timestep, trajectories=labels
         )
         for i, name in enumerate(names)
     }
+
+
+def _stored_gaps(data: FrameData, timestep: float) -> tuple[str, list[str], FloatArray]:
+    """Return the label, site names and energies of a trajectory from HDF5 files."""
+    label = f"trajectory {data.trajectory}"
+    if data.energies is None or data.states != 1:
+        msg = f"{label} needs the energy of one state per site, but has {data.states}"
+        raise ValueError(msg)
+    if abs(data.timestep - timestep) > EVEN * timestep:
+        msg = f"{label} has frames every {data.timestep:g} fs, not {timestep:g} fs"
+        raise ValueError(msg)
+    return label, list(data.sites), data.energies[:, :, 0]
 
 
 @dataclass(frozen=True)
@@ -209,19 +238,16 @@ class _TimeColumn:
 
     def _check(self, where: str, column: FloatArray) -> None:
         """Reject times that are uneven or disagree with the timestep."""
-        steps = np.diff(column) * self.factor
-        if not steps.size:
+        if column.size == 1:
             return
-        step = float(np.nanmedian(steps))
-        # Written this way round, the test also catches times that are not numbers.
-        uneven = np.flatnonzero(~(np.abs(steps - step) <= _EVEN * step))
-        if uneven.size:
+        step, uneven = frame_spacing(column * self.factor)
+        if uneven is not None:
             msg = (
                 f"{where} holds uneven or repeated times, first after frame "
-                f"{uneven[0] + 1}. Analyse each continuous part as its own trajectory"
+                f"{uneven + 1}. Analyse each continuous part as its own trajectory"
             )
             raise ValueError(msg)
-        if abs(step - self.timestep) > _EVEN * self.timestep:
+        if abs(step - self.timestep) > EVEN * self.timestep:
             msg = (
                 f"{where} has frames every {step:g} fs, but timestep is "
                 f"{self.timestep:g} fs; check timestep and time_unit"
@@ -234,9 +260,9 @@ class _TimeColumn:
         if column.size < _MIN_RAMP or not np.isfinite(column).all():
             return False
         step = float(np.median(steps))
-        if step <= 0.0 or (np.abs(steps - step) > _EVEN * step).any():
+        if step <= 0.0 or (np.abs(steps - step) > EVEN * step).any():
             return False
-        if abs(step * self.factor - self.timestep) <= _EVEN * self.timestep:
+        if abs(step * self.factor - self.timestep) <= EVEN * self.timestep:
             return True
         msg = (
             f"{where} rises by {step:g} in every frame, so it holds times or frame "

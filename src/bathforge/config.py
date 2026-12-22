@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis import Settings
+from .frames import is_frame_file
 from .spectra import DisorderSampling, TimeGrid
 
 _ROUNDING = 1e-9
@@ -21,13 +22,14 @@ class AnalysisConfig:
 
     Attributes:
         files: Energy-gap files, one per trajectory. See `bathforge.series.read_gaps`.
-        unit: Energy unit used in the files. It has no default, because a wrong guess
-            would go unnoticed.
-        timestep: Time between frames in fs.
         temperature: Temperature of the simulation in K.
         output: Directory for the results.
+        unit: Energy unit used in text and ``.npy`` files. They need it, because a
+            wrong guess would go unnoticed. HDF5 files hold their own unit.
+        timestep: Time between frames in fs. HDF5 files do not need it, but are
+            checked against it if it is given.
         time_column: Name of the column that holds times, if it is not ``time``.
-        time_unit: Unit of the times in the files: ``fs``, ``ps`` or ``ns``.
+        time_unit: Unit of the times in text files: ``fs``, ``ps`` or ``ns``.
         discard: Time in fs to leave out at the start of each trajectory.
         max_lag: Longest lag of C(t) in fs; by default a tenth of the shortest
             trajectory.
@@ -42,7 +44,8 @@ class AnalysisConfig:
         snapshots: Energy-gap files with widely spaced frames of long trajectories,
             to estimate the slow disorder that J leaves out. They need the same sites,
             units and method as ``files``. See `bathforge.disorder`.
-        snapshot_spacing: Time between the frames of ``snapshots`` in fs.
+        snapshot_spacing: Time between the frames of ``snapshots`` in fs, needed under
+            the same conditions as ``timestep``.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
@@ -50,10 +53,10 @@ class AnalysisConfig:
     """
 
     files: tuple[Path, ...]
-    unit: str
-    timestep: float
     temperature: float
     output: Path
+    unit: str | None = None
+    timestep: float | None = None
     time_column: str | None = None
     time_unit: str = "fs"
     discard: float = 0.0
@@ -75,9 +78,10 @@ class AnalysisConfig:
         if not self.files:
             msg = "files must hold at least one file name"
             raise ValueError(msg)
-        if bool(self.snapshots) != (self.snapshot_spacing is not None):
-            msg = "snapshots and snapshot_spacing must be given together"
+        if not self.snapshots and self.snapshot_spacing is not None:
+            msg = "snapshot_spacing needs snapshots"
             raise ValueError(msg)
+        self._check_tables()
         if any(not 0.0 < fraction < 1.0 for fraction in self.fractions):
             msg = "fractions must lie between 0 and 1"
             raise ValueError(msg)
@@ -92,6 +96,25 @@ class AnalysisConfig:
             raise ValueError(msg)
         if self.correction != "harmonic" and self.drude + self.brownian:
             msg = "fits describe a harmonic bath and need correction = 'harmonic'"
+            raise ValueError(msg)
+
+    def _check_tables(self) -> None:
+        """Reject text files without the settings that only HDF5 files can leave out."""
+        files, snapshots = (
+            [path for path in paths if not is_frame_file(path)]
+            for paths in (self.files, self.snapshots)
+        )
+        needed = {
+            "unit": files + snapshots,
+            "timestep": files,
+            "snapshot_spacing": snapshots,
+        }
+        for name, tables in needed.items():
+            if tables and getattr(self, name) is None:
+                msg = f"missing: {name}, which {tables[0].name} needs"
+                raise ValueError(msg)
+        if self.unit is not None and not needed["unit"]:
+            msg = "unit has no effect, because HDF5 files hold their own; remove it"
             raise ValueError(msg)
 
     @property

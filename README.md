@@ -59,6 +59,12 @@ bathforge analyse bath.toml
 A column called `time` is checked against `timestep` and left out. Set `time_column`
 if it has another name, and `time_unit` if the times are not in fs.
 
+Files that end in `.h5` hold their own unit, times and site names, so they need neither
+`unit` nor `timestep`. Several HDF5 files can hold the parts of one trajectory. A gap
+between the parts is an error, but a missing first or last part only makes the
+trajectory shorter. `bathforge.frames` writes these files and describes the layout. The
+planned stages for excitation energies and couplings will use it too.
+
 Write `nan` for a frame whose energy is missing, and do not delete the row, which
 would shift every later frame in time. Up to 5% of the frames of a site may be missing
 (`max_missing`). Failed calculations may not be random: if they favour distorted
@@ -140,6 +146,7 @@ temperatures in K:
 | Module | Purpose |
 | --- | --- |
 | `bathforge.series` | Read energy gaps |
+| `bathforge.frames` | HDF5 files with energies, dipoles and couplings for each frame |
 | `bathforge.analysis` | J(ω) with error bars, and convergence checks |
 | `bathforge.correlations` | Correlations between the fluctuations of different sites |
 | `bathforge.disorder` | Slow disorder that J(ω) leaves out |

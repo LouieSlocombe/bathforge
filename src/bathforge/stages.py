@@ -56,7 +56,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     """
     sites = _read(config, config.files, config.timestep)
     snapshots = {}
-    if config.snapshot_spacing is not None:
+    if config.snapshots:
         snapshots = _read(config, config.snapshots, config.snapshot_spacing)
         if list(snapshots) != list(sites):
             msg = f"snapshots have sites {list(snapshots)}, not {list(sites)}"
@@ -215,10 +215,12 @@ def _show_warnings(messages: Mapping[str, Sequence[str]]) -> None:
 
 
 def _read(
-    config: AnalysisConfig, files: Sequence[Path], timestep: float
+    config: AnalysisConfig, files: Sequence[Path], timestep: float | None
 ) -> dict[str, GapSeries]:
     """Read energy gaps with the units and time column of the configuration."""
-    return read_gaps(files, timestep, config.unit, config.time_column, config.time_unit)
+    # The configuration only lacks a unit when every file holds its own.
+    unit = config.unit or "cm-1"
+    return read_gaps(files, timestep, unit, config.time_column, config.time_unit)
 
 
 def _write_correlations(
