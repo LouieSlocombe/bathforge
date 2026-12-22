@@ -12,7 +12,11 @@ def test_version_matches_distribution_metadata() -> None:
     assert __version__ == version("bathforge")
 
 
-def test_cli_displays_help_by_default(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_displays_help_by_default(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CI sets FORCE_COLOR, which puts color codes inside the help text.
+    monkeypatch.setenv("NO_COLOR", "1")
     assert main([]) == 0
     assert "usage: bathforge" in capsys.readouterr().out
 
