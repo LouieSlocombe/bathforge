@@ -8,11 +8,15 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from .units import energy_factor
+from .units import energy_factor, time_factor
 
 FloatArray = NDArray[np.floating]
 
 _MIN_FRAMES = 2
+_EVEN = 0.01
+"""Relative variation allowed between time steps that count as equal."""
+_MIN_RAMP = 10
+"""Fewest frames for which a column of energies cannot rise evenly by chance."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -81,7 +85,11 @@ class GapSeries:
 
 
 def read_gaps(
-    paths: Sequence[str | Path], timestep: float, unit: str = "cm-1"
+    paths: Sequence[str | Path],
+    timestep: float,
+    unit: str = "cm-1",
+    time_column: str | None = None,
+    time_unit: str = "fs",
 ) -> dict[str, GapSeries]:
     """Read excitation energies for one or more sites.
 
@@ -90,10 +98,17 @@ def read_gaps(
     text with columns separated by commas or white space; ``#`` starts a comment,
     and a first row that is not numeric names the sites.
 
+    A column of times is checked against ``timestep`` and left out. It is recognised
+    by the name ``time`` in any case, by ``time_column``, or because it rises by
+    ``timestep`` in every frame. A column that rises evenly by any other amount is an
+    error, because it cannot be an energy.
+
     Args:
         paths: One file per trajectory. All must have the same sites.
         timestep: Time between frames in fs.
         unit: Energy unit used in the files.
+        time_column: Name of the column that holds times, if it is not ``time``.
+        time_unit: Unit of the times in the files: ``fs``, ``ps`` or ``ns``.
 
     Returns:
         A series for each site, keyed by site name (``site1``, ``site2``, ... when
@@ -102,7 +117,8 @@ def read_gaps(
     if not paths:
         msg = "no energy-gap files were given"
         raise ValueError(msg)
-    tables = [_read_table(Path(path)) for path in paths]
+    times = _TimeColumn(timestep, time_column, time_factor(time_unit))
+    tables = [times.remove(path, *_read_table(Path(path))) for path in paths]
     names = tables[0][0]
     for path, (other, _) in zip(paths, tables, strict=True):
         if other != names:
@@ -114,8 +130,82 @@ def read_gaps(
     }
 
 
+@dataclass(frozen=True)
+class _TimeColumn:
+    """How to recognise a column of times and what it should hold.
+
+    Attributes:
+        timestep: Expected time between frames in fs.
+        name: Name of the column, if it is not ``time``.
+        factor: Unit of the times in fs.
+    """
+
+    timestep: float
+    name: str | None
+    factor: float
+
+    def remove(
+        self, path: str | Path, names: list[str], data: FloatArray
+    ) -> tuple[list[str], FloatArray]:
+        """Return the site names and energies from the columns of one file."""
+        if self.name is not None and self.name not in names:
+            msg = f"{path} has no column called {self.name}"
+            raise ValueError(msg)
+        labels = names or [str(i + 1) for i in range(data.shape[1])]
+        kept = []
+        for i, label in enumerate(labels):
+            where = f"{path}: column {label}"
+            if names and (label == self.name or label.lower() == "time"):
+                self._check(where, data[:, i])
+            elif not self._is_ramp(where, data[:, i]):
+                kept.append(i)
+        if not kept:
+            msg = f"{path} has no column of energies"
+            raise ValueError(msg)
+        if names:
+            return [names[i] for i in kept], data[:, kept]
+        return [f"site{i + 1}" for i in range(len(kept))], data[:, kept]
+
+    def _check(self, where: str, column: FloatArray) -> None:
+        """Reject times that are uneven or disagree with the timestep."""
+        steps = np.diff(column) * self.factor
+        if not steps.size:
+            return
+        step = float(np.nanmedian(steps))
+        # Written this way round, the test also catches times that are not numbers.
+        uneven = np.flatnonzero(~(np.abs(steps - step) <= _EVEN * step))
+        if uneven.size:
+            msg = (
+                f"{where} holds uneven or repeated times, first after frame "
+                f"{uneven[0] + 1}. Analyse each continuous part as its own trajectory"
+            )
+            raise ValueError(msg)
+        if abs(step - self.timestep) > _EVEN * self.timestep:
+            msg = (
+                f"{where} has frames every {step:g} fs, but timestep is "
+                f"{self.timestep:g} fs; check timestep and time_unit"
+            )
+            raise ValueError(msg)
+
+    def _is_ramp(self, where: str, column: FloatArray) -> bool:
+        """Return whether a column that is not known to hold times does so anyway."""
+        steps = np.diff(column)
+        if column.size < _MIN_RAMP or not np.isfinite(column).all():
+            return False
+        step = float(np.median(steps))
+        if step <= 0.0 or (np.abs(steps - step) > _EVEN * step).any():
+            return False
+        if abs(step * self.factor - self.timestep) <= _EVEN * self.timestep:
+            return True
+        msg = (
+            f"{where} rises by {step:g} in every frame, so it holds times or frame "
+            "numbers and not energies. Remove it, or check timestep and time_unit"
+        )
+        raise ValueError(msg)
+
+
 def _read_table(path: Path) -> tuple[list[str], FloatArray]:
-    """Return the site names and a (frames, sites) array from one file."""
+    """Return the column names, if any, and a (frames, columns) array from one file."""
     names: list[str] = []
     if path.suffix == ".npy":
         data = np.load(path, allow_pickle=False).astype(np.float64)
@@ -134,8 +224,7 @@ def _read_table(path: Path) -> tuple[list[str], FloatArray]:
     if data.ndim != 2:  # noqa: PLR2004
         msg = f"{path} must hold a one- or two-dimensional array"
         raise ValueError(msg)
-    names = names or [f"site{i + 1}" for i in range(data.shape[1])]
-    if len(names) != data.shape[1] or len(set(names)) != len(names):
+    if names and (len(names) != data.shape[1] or len(set(names)) != len(names)):
         msg = f"{path} needs one unique name per column, got {names}"
         raise ValueError(msg)
     return names, data

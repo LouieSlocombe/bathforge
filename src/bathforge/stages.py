@@ -40,7 +40,13 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         ResultWarning: If a result may be unreliable. The messages are also saved in
             the JSON file of each site they concern.
     """
-    sites = read_gaps(config.files, config.timestep, config.unit)
+    sites = read_gaps(
+        config.files,
+        config.timestep,
+        config.unit,
+        config.time_column,
+        config.time_unit,
+    )
     if bad := [name for name in sites if not _SAFE_NAME.fullmatch(name)]:
         msg = f"site names must also work as file names, got {', '.join(bad)}"
         raise ValueError(msg)

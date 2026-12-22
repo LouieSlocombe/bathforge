@@ -29,6 +29,9 @@ ENERGY_UNITS: Final = MappingProxyType(
 )
 """Size of each supported energy unit in cm^-1."""
 
+TIME_UNITS: Final = MappingProxyType({"fs": 1.0, "ps": 1e3, "ns": 1e6})
+"""Length of each supported time unit in fs."""
+
 
 def energy_factor(unit: str) -> float:
     """Return the factor that converts an energy in ``unit`` to cm^-1."""
@@ -37,6 +40,16 @@ def energy_factor(unit: str) -> float:
     except KeyError:
         known = ", ".join(ENERGY_UNITS)
         msg = f"unknown energy unit {unit!r}; choose one of: {known}"
+        raise ValueError(msg) from None
+
+
+def time_factor(unit: str) -> float:
+    """Return the factor that converts a time in ``unit`` to fs."""
+    try:
+        return TIME_UNITS[unit]
+    except KeyError:
+        known = ", ".join(TIME_UNITS)
+        msg = f"unknown time unit {unit!r}; choose one of: {known}"
         raise ValueError(msg) from None
 
 

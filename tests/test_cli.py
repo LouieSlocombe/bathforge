@@ -125,6 +125,19 @@ def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
     assert outside.exists()
 
 
+def test_a_time_column_does_not_change_the_results(config: Path) -> None:
+    assert main(["analyse", str(config)]) == 0
+    output = config.parent / "results"
+    before = {p.name: p.read_bytes() for p in output.glob("*.csv")}
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        names, *rows = path.read_text().splitlines()
+        lines = [f"{5 * i} {row}" for i, row in enumerate(rows)]
+        path.write_text("\n".join([f"time {names}", *lines]))
+    assert main(["analyse", str(config), "--overwrite"]) == 0
+    assert {p.name: p.read_bytes() for p in output.glob("*.csv")} == before
+
+
 def test_warnings_are_saved_with_every_affected_site(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

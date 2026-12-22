@@ -51,6 +51,9 @@ output = "results"
 bathforge analyse bath.toml
 ```
 
+A column called `time` is checked against `timestep` and left out. Set `time_column`
+if it has another name, and `time_unit` if the times are not in fs.
+
 For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
 it holds the reorganisation energy, fit, modes, software versions, git commit of
 bathforge and checksums of the inputs. Warnings about a result are printed and also

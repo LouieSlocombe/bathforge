@@ -21,6 +21,8 @@ class AnalysisConfig:
         timestep: Time between frames in fs.
         temperature: Temperature of the simulation in K.
         output: Directory for the results.
+        time_column: Name of the column that holds times, if it is not ``time``.
+        time_unit: Unit of the times in the files: ``fs``, ``ps`` or ``ns``.
         max_lag: Longest lag of C(t) in fs; by default a tenth of the shortest
             trajectory.
         window: Damping of C(t): ``none``, ``gaussian`` or ``hann``.
@@ -37,6 +39,8 @@ class AnalysisConfig:
     timestep: float
     temperature: float
     output: Path
+    time_column: str | None = None
+    time_unit: str = "fs"
     max_lag: float | None = None
     window: str = "gaussian"
     correction: str = "harmonic"
@@ -75,6 +79,8 @@ _TYPES: dict[str, type | tuple[type, ...]] = {
     "temperature": (int, float),
     "output": str,
     "unit": str,
+    "time_column": str,
+    "time_unit": str,
     "max_lag": (int, float),
     "window": str,
     "correction": str,

@@ -13,7 +13,13 @@ from bathforge.spectral import (
     autocorrelation,
     spectral_density,
 )
-from bathforge.units import BOLTZMANN, HBAR, energy_factor, nyquist_energy
+from bathforge.units import (
+    BOLTZMANN,
+    HBAR,
+    energy_factor,
+    nyquist_energy,
+    time_factor,
+)
 
 TEMPERATURE = 300.0
 THERMAL = BOLTZMANN * TEMPERATURE
@@ -150,6 +156,8 @@ def test_unknown_options_are_rejected() -> None:
         spectral_density(correlation, 0.0)
     with pytest.raises(ValueError, match="energy unit"):
         energy_factor("furlong")
+    with pytest.raises(ValueError, match="time unit"):
+        time_factor("fortnight")
 
 
 @pytest.mark.parametrize(
@@ -194,6 +202,61 @@ def test_gaps_are_read_from_text_and_binary_files(tmp_path: Path) -> None:
     assert list(read_gaps([tmp_path / "c.dat"], 1.0)) == ["site1", "site2"]
     with pytest.raises(ValueError, match="has sites"):
         read_gaps([text, tmp_path / "c.dat"], 1.0)
+
+
+@pytest.mark.parametrize(
+    ("header", "unit", "options"),
+    [
+        ("Time A\n", "fs", {}),
+        ("clock A\n", "ps", {"time_column": "clock", "time_unit": "ps"}),
+        ("t A\n", "fs", {}),
+        ("", "fs", {}),
+        ("", "ps", {"time_unit": "ps"}),
+    ],
+)
+def test_time_columns_are_checked_and_left_out(
+    tmp_path: Path, header: str, unit: str, options: dict[str, str]
+) -> None:
+    gaps = np.random.default_rng(3).normal(12500.0, 100.0, 40)
+    # The second part of a run may start at any time.
+    times = (300.0 + 5.0 * np.arange(40)) / time_factor(unit)
+    path = tmp_path / "gaps.dat"
+    rows = "".join(f"{t:.6f} {g:.4f}\n" for t, g in zip(times, gaps, strict=True))
+    path.write_text(header + rows)
+    series = read_gaps([path], 5.0, **options)
+    assert list(series) == ["A" if header else "site1"]
+    [replica] = next(iter(series.values())).replicas
+    assert replica == pytest.approx(gaps, abs=1e-3)
+    with pytest.raises(ValueError, match="timestep"):
+        read_gaps([path], 2.0, **options)
+
+
+def test_impossible_times_are_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "gaps.npy"
+    gaps = np.random.default_rng(3).normal(12500.0, 100.0, 40)
+
+    def read(column: FloatArray, header: str = "time A") -> None:
+        text = tmp_path / "gaps.dat"
+        np.savetxt(text, np.column_stack([column, gaps]), header=header, comments="")
+        read_gaps([text], 5.0)
+
+    even = 5.0 * np.arange(40)
+    with pytest.raises(ValueError, match="after frame 20"):
+        read(np.append(even[:20], even[15:35]))
+    with pytest.raises(ValueError, match="after frame 10"):
+        read(np.where(even == 50.0, math.nan, even))
+    with pytest.raises(ValueError, match="every 0 fs"):
+        read(np.zeros(40))
+    with pytest.raises(ValueError, match="column frame rises by 1 "):
+        read(np.arange(40.0), "frame A")
+    with pytest.raises(ValueError, match="no column called clock"):
+        read_gaps([tmp_path / "gaps.dat"], 5.0, time_column="clock")
+    np.save(path, even)
+    with pytest.raises(ValueError, match="no column of energies"):
+        read_gaps([path], 5.0)
+    (tmp_path / "short.dat").write_text("time A\n0 1\n")
+    with pytest.raises(ValueError, match="2\\+ frames"):
+        read_gaps([tmp_path / "short.dat"], 5.0)
 
 
 def test_unreadable_gap_files_are_rejected(tmp_path: Path) -> None:
