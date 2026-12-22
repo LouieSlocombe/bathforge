@@ -79,6 +79,48 @@ def test_blocks_add_up_to_the_whole() -> None:
     assert parts == pytest.approx(lagged_products(x, 0, 100, 30))
 
 
+def test_a_few_missing_frames_change_little() -> None:
+    settings = Settings(300.0, max_lag=1000.0)
+    rng = np.random.default_rng(19)
+    gaps = drude_gaps(rng, frames=12000, replicas=2)
+    full = estimate(GapSeries(gaps, TIMESTEP), settings)
+    damaged = [np.where(rng.random(12000) < 0.01, math.nan, gap) for gap in gaps]
+    series = GapSeries(tuple(damaged), TIMESTEP)
+    assert 150 < series.missing < 350
+    result = estimate(series, settings)
+    change = np.abs(result.density.values - full.density.values)
+    bath = full.density.energy < 500.0
+    assert (change <= full.error)[bath].all()
+    # Beyond the bath, J is noise. Some points there change by up to twice their
+    # error, because missing pairs add a little noise at every frequency.
+    ratio = change[1:] / result.error[1:]
+    assert np.sqrt(np.mean(ratio**2)) < 0.8
+    lams = [e.density.reorganisation_energy for e in (full, result)]
+    assert abs(lams[0] - lams[1]) < full.reorganisation_error
+    assert result.reorganisation_error == pytest.approx(
+        full.reorganisation_error, rel=0.1
+    )
+
+
+def test_too_many_missing_frames_stop_the_analysis() -> None:
+    gap = np.random.default_rng(1).normal(size=1000)
+    gap[::10] = math.nan
+    series = GapSeries((gap,), TIMESTEP)
+    with pytest.raises(ValueError, match="100 of 1000 frames have no energy"):
+        analyse(series, Settings(300.0))
+    analyse(series, Settings(300.0, max_missing=0.1))
+    # With every other frame missing, no pair is an odd number of frames apart.
+    gap[1::2] = math.nan
+    with pytest.raises(ValueError, match="no two frames are 5 fs apart"):
+        analyse(GapSeries((gap,), TIMESTEP), Settings(300.0, max_missing=1.0))
+    # The longest lags are covered by the first block alone.
+    gap = np.random.default_rng(1).normal(size=800)
+    gap[150:] = math.nan
+    gap[790:] = 0.0
+    with pytest.raises(ValueError, match="error estimate"):
+        estimate(GapSeries((gap,), TIMESTEP), Settings(300.0, 500.0, max_missing=1.0))
+
+
 def test_too_few_blocks_are_rejected() -> None:
     series = GapSeries((np.random.default_rng(0).normal(size=100),), TIMESTEP)
     with pytest.raises(ValueError, match="blocks"):
@@ -132,6 +174,8 @@ def test_drift_is_rare_without_an_offset() -> None:
     assert both.probability < 1e-3
     assert both.size > 3.0 * both.expected
     assert drift(GapSeries((np.ones(50),), TIMESTEP)).probability == 1.0
+    late = np.where(np.arange(4000) < 400, math.nan, gaps[0])
+    assert drift(GapSeries((late,), TIMESTEP)).probability == 1.0
 
 
 @pytest.mark.parametrize("time", [-1.0, math.nan, 46.0])

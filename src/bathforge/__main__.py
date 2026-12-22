@@ -55,7 +55,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("site  reorganisation energy (cm^-1)")
     for name, bath in baths.items():
         lam = bath.density.reorganisation_energy
-        print(f"{name}  {lam:.1f} +/- {bath.reorganisation_error:.1f}")
+        line = f"{name}  {lam:.1f} +/- {bath.reorganisation_error:.1f}"
+        if missing := bath.metadata["missing_frames"]:
+            line += f"  ({missing} of {bath.metadata['frames']} frames missing)"
+        print(line)
     print(f"Results are in {config.output}")
     _print_warnings(baths)
     return 0

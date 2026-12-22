@@ -29,6 +29,7 @@ class AnalysisConfig:
         window: Damping of C(t): ``none``, ``gaussian`` or ``hann``.
         correction: Quantum correction: ``harmonic`` or ``standard``.
         highest_mode: Highest vibration in the simulation, in cm^-1.
+        max_missing: Largest fraction of the frames of a site that may be ``nan``.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
@@ -47,6 +48,7 @@ class AnalysisConfig:
     window: str = "gaussian"
     correction: str = "harmonic"
     highest_mode: float = Settings.highest_mode
+    max_missing: float = Settings.max_missing
     drude: int = 0
     brownian: int = 0
     modes: int = 0
@@ -72,6 +74,7 @@ class AnalysisConfig:
             self.window,
             self.correction,
             self.highest_mode,
+            self.max_missing,
         )
 
 
@@ -88,6 +91,7 @@ _TYPES: dict[str, type | tuple[type, ...]] = {
     "window": str,
     "correction": str,
     "highest_mode": (int, float),
+    "max_missing": (int, float),
     "drude": int,
     "brownian": int,
     "modes": int,

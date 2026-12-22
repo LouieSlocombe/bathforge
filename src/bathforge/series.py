@@ -23,6 +23,10 @@ _MIN_RAMP = 10
 class GapSeries:
     """The excitation energy of one site along one or more trajectories.
 
+    A frame without an energy, such as a failed calculation, is marked by NaN. It must
+    not be left out, because that would shift every later frame in time. Failures that
+    favour distorted geometries bias the result, and nothing here can correct that.
+
     Attributes:
         replicas: One array of excitation energies in cm^-1 per trajectory. The
             trajectories may have different lengths.
@@ -41,11 +45,11 @@ class GapSeries:
             msg = "at least one trajectory is needed"
             raise ValueError(msg)
         for index, replica in enumerate(self.replicas):
-            if replica.ndim != 1 or replica.size < _MIN_FRAMES:
+            if replica.ndim != 1 or np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
                 msg = f"trajectory {index} must be one-dimensional with 2+ frames"
                 raise ValueError(msg)
-            if not np.isfinite(replica).all():
-                msg = f"trajectory {index} contains missing or infinite energies"
+            if np.isinf(replica).any():
+                msg = f"trajectory {index} contains infinite energies"
                 raise ValueError(msg)
 
     @classmethod
@@ -59,8 +63,18 @@ class GapSeries:
 
     @property
     def mean(self) -> float:
-        """Mean excitation energy over all frames, in cm^-1."""
-        return float(np.concatenate(self.replicas).mean())
+        """Mean excitation energy over all frames that have one, in cm^-1."""
+        return float(np.nanmean(np.concatenate(self.replicas)))
+
+    @property
+    def frames(self) -> int:
+        """Number of frames in all trajectories, including those without an energy."""
+        return sum(replica.size for replica in self.replicas)
+
+    @property
+    def missing(self) -> int:
+        """Number of frames without an energy."""
+        return sum(int(np.isnan(replica).sum()) for replica in self.replicas)
 
     @property
     def shortest(self) -> int:
@@ -108,7 +122,8 @@ def read_gaps(
     Each file is one trajectory with one row per frame and one column per site.
     ``.npy`` files hold a one- or two-dimensional array. Any other file is read as
     text with columns separated by commas or white space; ``#`` starts a comment,
-    and a first row that is not numeric names the sites.
+    and a first row that is not numeric names the sites. The entry ``nan`` marks a
+    frame without an energy.
 
     A column of times is checked against ``timestep`` and left out. It is recognised
     by the name ``time`` in any case, by ``time_column``, or because it rises by
@@ -228,7 +243,10 @@ def _read_table(path: Path) -> tuple[list[str], FloatArray]:
         if rows and not _is_numeric(rows[0]):
             names = rows.pop(0)
         if len({len(row) for row in rows}) != 1:
-            msg = f"{path} must have the same number of columns in every row"
+            msg = (
+                f"{path} must have the same number of columns in every row; write nan "
+                "for a missing energy"
+            )
             raise ValueError(msg)
         data = np.array(rows, dtype=np.float64)
     if data.ndim == 1:

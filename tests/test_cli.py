@@ -139,6 +139,23 @@ def test_a_time_column_does_not_change_the_results(config: Path) -> None:
     assert {p.name: p.read_bytes() for p in output.glob("*.csv")} == before
 
 
+def test_missing_frames_are_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = config.parent / "run1.csv"
+    names, first, *rows = path.read_text().splitlines()
+    path.write_text("\n".join([names, first, "nan " + rows[0].split()[1], *rows[1:]]))
+    assert main(["analyse", str(config)]) == 0
+    metadata = read_bath(config.parent / "results" / "A").metadata
+    assert (metadata["missing_frames"], metadata["frames"]) == (1, 12000)
+    [site_a, site_b] = capsys.readouterr().out.splitlines()[1:3]
+    assert site_a.endswith("(1 of 12000 frames missing)")
+    assert "missing" not in site_b
+    config.write_text(config.read_text() + "max_missing = 0.0\n")
+    assert main(["analyse", str(config), "--overwrite"]) == 1
+    assert "1 of 12000 frames have no energy" in capsys.readouterr().err
+
+
 def test_the_discarded_time_is_recorded(config: Path) -> None:
     config.write_text(config.read_text() + "discard = 4998.0\n")
     assert main(["analyse", str(config)]) == 0

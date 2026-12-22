@@ -116,7 +116,8 @@ class SpectralDensity:
 def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlation:
     """Estimate the autocorrelation function of the energy-gap fluctuation.
 
-    The estimator divides by the number of frame pairs at each lag. Fluctuations are
+    The estimator divides by the number of frame pairs at each lag, counting only
+    pairs in which both frames have an energy. Fluctuations are
     taken about the mean of each trajectory, so differences between trajectories,
     which are static disorder, are left out. Trajectories are weighted by their
     number of pairs.
@@ -130,10 +131,24 @@ def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlat
     products = np.zeros(lags + 1)
     pairs = np.zeros(lags + 1)
     for replica in series.replicas:
-        fluctuation = replica - replica.mean()
-        products += lagged_products(fluctuation, 0, replica.size, lags)
-        pairs += replica.size - np.arange(lags + 1)
+        x, valid = fluctuation(replica)
+        products += lagged_products(x, 0, x.size, lags)
+        pairs += lagged_products(valid, 0, x.size, lags).round()
+    if not pairs.all():
+        lag = np.argmin(pairs) * series.timestep
+        msg = f"too many frames are missing: no two frames are {lag:g} fs apart"
+        raise ValueError(msg)
     return Correlation(products / pairs, series.timestep)
+
+
+def fluctuation(replica: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Return the deviation from the mean, and 1 or 0 for present or missing frames.
+
+    The deviation is 0 where the frame is missing, so that it adds nothing to a sum of
+    products. The second array gives the number of terms in that sum.
+    """
+    valid = ~np.isnan(replica)
+    return np.where(valid, replica - np.nanmean(replica), 0.0), valid.astype(np.float64)
 
 
 def lag_count(series: GapSeries, max_lag: float | None) -> int:

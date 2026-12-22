@@ -113,6 +113,8 @@ def _analyse_site(
                 "timestep": series.timestep,
                 "discard": (frames - series.shortest) * series.timestep,
             },
+            "frames": series.frames,
+            "missing_frames": series.missing,
             "mean_gap": series.mean,
             "blocks": result.blocks,
         },

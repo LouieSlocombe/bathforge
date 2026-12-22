@@ -125,6 +125,16 @@ def test_autocorrelation_matches_the_direct_sum() -> None:
     assert result.times[-1] == 20.0
 
 
+def test_missing_frames_leave_pairs_out_of_the_direct_sum() -> None:
+    rng = np.random.default_rng(3)
+    gap = np.where(rng.random(80) < 0.2, math.nan, rng.normal(7.0, 1.0, 80))
+    result = autocorrelation(GapSeries((gap,), 1.0), max_lag=12.0)
+    x = gap - np.nanmean(gap)
+    for lag in range(13):
+        direct = np.nanmean(x[: x.size - lag] * x[lag:])
+        assert result.values[lag] == pytest.approx(direct)
+
+
 def test_offsets_between_trajectories_are_not_part_of_the_bath() -> None:
     gap = harmonic_bath([200.0], [10.0], frames=2000, timestep=5.0).replicas[0]
     together = autocorrelation(GapSeries((gap, gap + 300.0), 5.0))
@@ -177,6 +187,7 @@ def test_bad_grids_are_rejected(energy: list[float], values: list[float]) -> Non
         ((np.ones(1),), 1.0),
         ((np.ones((2, 2)),), 1.0),
         ((np.array([1.0, math.nan]),), 1.0),
+        ((np.array([1.0, 2.0, math.inf]),), 1.0),
     ],
 )
 def test_bad_series_are_rejected(
@@ -195,6 +206,11 @@ def test_gaps_are_read_from_text_and_binary_files(tmp_path: Path) -> None:
     assert list(named) == ["A", "B"]
     assert len(named["B"].replicas) == 2
     assert named["A"].mean == pytest.approx(1.51 * 8065.543937)
+
+    text.write_text("A,B\n1,2\nnan,3\n4,NaN\n5,6\n")
+    failed = read_gaps([text], 5.0)["A"]
+    assert (failed.missing, failed.frames) == (1, 4)
+    assert failed.mean == pytest.approx(10.0 / 3.0)
 
     np.save(tmp_path / "b.npy", np.array([1.0, 2.0, 3.0]))
     assert list(read_gaps([tmp_path / "b.npy"], 1.0)) == ["site1"]

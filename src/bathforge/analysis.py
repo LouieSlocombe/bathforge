@@ -15,6 +15,7 @@ from .spectral import (
     Correlation,
     SpectralDensity,
     autocorrelation,
+    fluctuation,
     lag_count,
     lagged_products,
     spectral_density,
@@ -47,6 +48,7 @@ class Settings:
         highest_mode: Highest vibration present in the simulation, in cm^-1. The
             default covers C-H and N-H stretches. Faster motion than the frames can
             resolve is not lost: it reappears at a wrong, lower frequency.
+        max_missing: Largest fraction of frames that may lack an energy.
     """
 
     temperature: float
@@ -54,6 +56,7 @@ class Settings:
     window: str = "gaussian"
     correction: str = "harmonic"
     highest_mode: float = 3200.0
+    max_missing: float = 0.05
 
 
 @dataclass(frozen=True, eq=False)
@@ -114,7 +117,16 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
         SamplingWarning: If the frames are too far apart for ``highest_mode``.
         DriftWarning: If the mean gap changes along the trajectories by more than
             chance allows. About 1 in 200 sites without a drift also gives it.
+
+    Raises:
+        ValueError: If more than ``max_missing`` of the frames lack an energy.
     """
+    if series.missing > settings.max_missing * series.frames:
+        msg = (
+            f"{series.missing} of {series.frames} frames have no energy, more than the "
+            f"allowed fraction of {settings.max_missing:g}"
+        )
+        raise ValueError(msg)
     limit = nyquist_energy(series.timestep)
     if limit < settings.highest_mode:
         msg = (
@@ -150,17 +162,20 @@ def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
     # The weights keep the sum over lags from becoming negative.
     weights = 2.0 * (1.0 - np.arange(lags + 1) / (lags + 1))
     weights[0] = 1.0
-    total, frames = 0.0, 0
+    total, frames = 0.0, 0.0
     differences, shares = [], []
     for replica in series.replicas:
         first, last = replica[: -(-replica.size // 10)], replica[replica.size // 2 :]
-        fluctuation = last - last.mean()
-        total += float(weights @ lagged_products(fluctuation, 0, last.size, lags))
-        frames += last.size
-        differences.append(first.mean() - last.mean())
-        shares.append(1.0 / first.size + 1.0 / last.size)
+        counts = [np.count_nonzero(~np.isnan(part)) for part in (first, last)]
+        if not all(counts):
+            continue
+        x, _ = fluctuation(last)
+        total += float(weights @ lagged_products(x, 0, x.size, lags))
+        frames += counts[1]
+        differences.append(np.nanmean(first) - np.nanmean(last))
+        shares.append(1.0 / counts[0] + 1.0 / counts[1])
     # The variance of the mean of n frames is this noise divided by n.
-    noise = total / frames
+    noise = total / frames if frames else 0.0
     if noise <= 0.0:
         return Drift(0.0, 0.0, 1.0)
     squares, count = np.square(differences), len(differences)
@@ -191,7 +206,11 @@ def estimate(series: GapSeries, settings: Settings) -> Estimate:
             "Use longer trajectories or a shorter max_lag"
         )
         raise ValueError(msg)
-    reduced = (products.sum(axis=0) - products) / (pairs.sum(axis=0) - pairs)
+    others = pairs.sum(axis=0) - pairs
+    if not others.all():
+        msg = "too many frames are missing for an error estimate"
+        raise ValueError(msg)
+    reduced = (products.sum(axis=0) - products) / others
     samples = [_transform(Correlation(c, series.timestep), settings) for c in reduced]
     scale = np.sqrt(count - 1)
     error = scale * np.std([sample.values for sample in samples], axis=0)
@@ -237,11 +256,10 @@ def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:
     """Return lagged products and pair counts for each block of each trajectory."""
     products, pairs = [], []
     for replica in series.replicas:
-        fluctuation = replica - replica.mean()
+        x, valid = fluctuation(replica)
         count = min(max(replica.size // (2 * lags), 1), _MAX_BLOCKS_PER_TRAJECTORY)
         edges = np.linspace(0, replica.size, count + 1).round().astype(int)
         for start, stop in itertools.pairwise(edges):
-            products.append(lagged_products(fluctuation, start, stop, lags))
-            last = np.minimum(stop, replica.size - np.arange(lags + 1))
-            pairs.append(np.maximum(last - start, 0))
-    return np.array(products), np.array(pairs, dtype=np.float64)
+            products.append(lagged_products(x, start, stop, lags))
+            pairs.append(lagged_products(valid, start, stop, lags).round())
+    return np.array(products), np.array(pairs)
