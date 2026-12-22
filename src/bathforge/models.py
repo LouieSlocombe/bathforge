@@ -8,7 +8,8 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from .series import FloatArray
-from .spectral import SpectralDensity
+from .spectral import Correlation, SpectralDensity, spectral_density
+from .units import HBAR, nyquist_energy, thermal_energy
 
 
 class Term(Protocol):
@@ -21,6 +22,10 @@ class Term(Protocol):
 
     def over_energy(self, energy: FloatArray) -> FloatArray:
         """Return J/(hbar*w), which is finite at zero frequency."""
+        ...
+
+    def decay(self, times: FloatArray) -> FloatArray:
+        """Return the classical C(t)/(2 k_B T) in cm^-1, which starts at lambda."""
         ...
 
 
@@ -40,6 +45,10 @@ class DrudeLorentz:
         """Return J/(hbar*w), which is finite at zero frequency."""
         scale = 2.0 * self.reorganisation_energy * self.width / np.pi
         return scale / (energy**2 + self.width**2)
+
+    def decay(self, times: FloatArray) -> FloatArray:
+        """Return the classical C(t)/(2 k_B T) in cm^-1, which starts at lambda."""
+        return self.reorganisation_energy * np.exp(-self.width * times / HBAR)
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,18 @@ class UnderdampedBrownian:
         scale = 2.0 * self.reorganisation_energy * self.width * square / np.pi
         return scale / ((square - energy**2) ** 2 + (self.width * energy) ** 2)
 
+    def decay(self, times: FloatArray) -> FloatArray:
+        """Return the classical C(t)/(2 k_B T) in cm^-1, which starts at lambda."""
+        # The frequency is imaginary when the damping exceeds twice the energy.
+        frequency = np.sqrt(complex(self.energy**2 - 0.25 * self.width**2))
+        frequency = frequency or 1e-6 * self.energy
+        rate = -0.5 * self.width + 1j * frequency
+        other = -0.5 * self.width - 1j * frequency
+        waves = rate * np.exp(other * times / HBAR) - other * np.exp(
+            rate * times / HBAR
+        )
+        return self.reorganisation_energy * (waves / (rate - other)).real
+
 
 def evaluate(terms: Sequence[Term], energy: FloatArray) -> SpectralDensity:
     """Return the sum of analytic terms on a grid that starts at zero."""
@@ -69,15 +90,24 @@ def evaluate(terms: Sequence[Term], energy: FloatArray) -> SpectralDensity:
     return SpectralDensity(energy, ratio * energy, float(ratio[0]))
 
 
+def classical_correlation(
+    terms: Sequence[Term], temperature: float, frames: int, timestep: float
+) -> Correlation:
+    """Return the classical C(t) of analytic terms at evenly spaced times."""
+    times = np.arange(frames) * timestep
+    total = np.sum([term.decay(times) for term in terms], axis=0)
+    return Correlation(2.0 * thermal_energy(temperature) * total, timestep)
+
+
 @dataclass(frozen=True, eq=False)
 class Fit:
-    """A fit of analytic terms to a spectral density.
+    """A fit of analytic terms to a classical correlation function.
 
     Attributes:
         drude: Overdamped terms.
         brownian: Damped vibrations, by increasing energy.
         target: Reorganisation energy of the fitted data, in cm^-1.
-        difference: Integral of abs(J_fit - J)/(hbar*w) relative to ``target``.
+        difference: Root-mean-square error of the fitted C(t), relative to C(0).
     """
 
     drude: tuple[DrudeLorentz, ...]
@@ -92,44 +122,52 @@ class Fit:
 
     @property
     def reorganisation_energy(self) -> float:
-        """Reorganisation energy of the fit, in cm^-1.
-
-        This includes the tail of the fit beyond the end of the fitted grid.
-        """
+        """Reorganisation energy of the fit, in cm^-1."""
         return sum(term.reorganisation_energy for term in self.terms)
 
 
-def fit(density: SpectralDensity, drude: int = 1, brownian: int = 0) -> Fit:
-    """Fit overdamped and underdamped terms to a spectral density.
+def fit(
+    correlation: Correlation, temperature: float, drude: int = 1, brownian: int = 0
+) -> Fit:
+    """Fit overdamped and underdamped terms to a classical correlation function.
 
-    The fit minimises the squared error of J/(hbar*w), so each feature counts by its
-    share of the reorganisation energy. Vibrations are added one at a time where the
-    remaining error is largest, and all terms are refined after each addition.
+    The fit works on C(t) and not on J, because J is distorted by the finite length
+    of C(t) and by any window. Give it C(t) without a window: a window would make
+    vibrations decay too fast. In the frequency domain, the fit minimises the squared
+    error of J/(hbar*w), so each feature counts by its share of lambda.
+
+    Vibrations are added one at a time where the remaining error is largest, and all
+    terms are refined after each addition.
 
     Args:
-        density: The spectral density to fit.
+        correlation: Classical C(t) without a window.
+        temperature: Temperature of the simulation in K.
         drude: Number of overdamped terms.
         brownian: Number of damped vibrations.
     """
     if drude < 0 or brownian < 0 or drude + brownian == 0:
         msg = "at least one term is needed, and counts cannot be negative"
         raise ValueError(msg)
-    target = density.reorganisation_energy
+    thermal = thermal_energy(temperature)
+    data = correlation.values / (2.0 * thermal)
+    target = float(data[0])
     if target <= 0.0:
         msg = f"the reorganisation energy must be positive to fit, got {target}"
         raise ValueError(msg)
-    energy, ratio = density.energy, density.over_energy
+    times = correlation.times
     logs = np.array([[target / drude, 50.0 * 4.0**i] for i in range(drude)])
     logs = np.log(logs).ravel()
     if drude:
-        logs = _refine(density, logs, drude)
+        logs = _refine(data, times, logs, drude)
     for _ in range(brownian):
-        left = ratio - _over_energy(_unpack(logs, drude), energy)
-        logs = np.append(logs, np.log(_guess_vibration(energy, left)))
-        logs = _refine(density, logs, drude)
+        left = 2.0 * thermal * (data - _decay(_unpack(logs, drude), times))
+        # The window hides ringing that could be mistaken for a vibration.
+        smooth = Correlation(left, correlation.timestep).windowed("hann")
+        guess = _guess_vibration(spectral_density(smooth, temperature))
+        logs = _refine(data, times, np.append(logs, np.log(guess)), drude)
     terms = _unpack(logs, drude)
-    error = np.abs(_over_energy(terms, energy) - ratio)
-    difference = float(np.trapezoid(error, energy)) / target
+    error = _decay(terms, times) - data
+    difference = float(np.sqrt(np.mean(error**2))) / target
     vibrations = sorted(terms[1], key=lambda term: term.energy)
     return Fit(tuple(terms[0]), tuple(vibrations), target, difference)
 
@@ -145,43 +183,43 @@ def _unpack(logs: FloatArray, drude: int) -> _Terms:
     return [DrudeLorentz(*v) for v in first], [UnderdampedBrownian(*v) for v in second]
 
 
-def _over_energy(terms: _Terms, energy: FloatArray) -> FloatArray:
-    """Return J/(hbar*w) summed over all terms."""
+def _decay(terms: _Terms, times: FloatArray) -> FloatArray:
+    """Return C(t)/(2 k_B T) summed over all terms."""
     every: list[Term] = [*terms[0], *terms[1]]
     total: FloatArray = sum(
-        (term.over_energy(energy) for term in every), start=np.zeros_like(energy)
+        (term.decay(times) for term in every), start=np.zeros_like(times)
     )
     return total
 
 
-def _refine(density: SpectralDensity, logs: FloatArray, drude: int) -> FloatArray:
+def _refine(
+    data: FloatArray, times: FloatArray, logs: FloatArray, drude: int
+) -> FloatArray:
     """Improve all parameters together by least squares."""
-    energy, ratio = density.energy, density.over_energy
-    weights = np.sqrt(np.gradient(energy)) / np.abs(ratio).max()
+    target = float(data[0])
 
     def residual(trial: FloatArray) -> FloatArray:
-        error: FloatArray = weights * (
-            _over_energy(_unpack(trial, drude), energy) - ratio
-        )
-        return error
+        return (_decay(_unpack(trial, drude), times) - data) / target
 
-    spacing, top = float(np.diff(energy).min()), float(energy[-1])
-    target = density.reorganisation_energy
-    lam, width = (1e-9 * target, 10.0 * target), (0.1 * spacing, 10.0 * top)
+    # A vibration needs half a period within C(t), and at least two frames.
+    top = nyquist_energy(float(times[1]))
+    lowest = np.pi * HBAR / float(times[-1])
+    lam, width = (1e-9 * target, 10.0 * target), (1e-3 * lowest, 10.0 * top)
     vibrations = (logs.size - 2 * drude) // 3
-    limits = [lam, width] * drude + [lam, (spacing, top), width] * vibrations
+    limits = [lam, width] * drude + [lam, (lowest, top), width] * vibrations
     lower, upper = np.log(limits).T
     start = np.clip(logs, lower + 1e-6, upper - 1e-6)
     result: FloatArray = least_squares(residual, start, bounds=(lower, upper)).x
     return result
 
 
-def _guess_vibration(energy: FloatArray, left: FloatArray) -> list[float]:
+def _guess_vibration(left: SpectralDensity) -> list[float]:
     """Guess lambda, energy and width of the strongest vibration in the error."""
+    energy, ratio = left.energy, left.over_energy
     # Scaling by sqrt(x) keeps errors in the overdamped part from hiding vibrations.
-    index = max(int(np.argmax(left * np.sqrt(energy))), 1)
-    height = max(float(left[index]), 1e-6 * float(np.abs(left).max()))
-    below = np.flatnonzero(left < 0.5 * height)
+    index = max(int(np.argmax(ratio * np.sqrt(energy))), 1)
+    height = max(float(ratio[index]), 1e-6 * float(np.abs(ratio).max()))
+    below = np.flatnonzero(ratio < 0.5 * height)
     before = below[below < index].max(initial=0)
     after = below[below > index].min(initial=energy.size - 1)
     width = float(energy[after] - energy[before])

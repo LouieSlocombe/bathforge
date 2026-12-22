@@ -17,6 +17,7 @@ from bathforge.models import (
     DrudeLorentz,
     Term,
     UnderdampedBrownian,
+    classical_correlation,
     discretise,
     evaluate,
     fit,
@@ -36,6 +37,10 @@ class Unknown:
     def over_energy(self, energy: FloatArray) -> FloatArray:
         """Return a flat J/(hbar*w)."""
         return np.ones_like(energy)
+
+    def decay(self, times: FloatArray) -> FloatArray:
+        """Return a constant."""
+        return np.ones_like(times)
 
 
 @pytest.mark.parametrize("term", TERMS)
@@ -75,7 +80,7 @@ def test_files_hold_everything(tmp_path: Path) -> None:
         300.0,
         error=0.1 * density.values,
         reorganisation_error=1.5,
-        fit=fit(density, 1, 1),
+        fit=fit(classical_correlation(TERMS, 300.0, 400, 5.0), 300.0, 1, 1),
         modes=discretise(density, 5),
         metadata={"source": "test"},
     )

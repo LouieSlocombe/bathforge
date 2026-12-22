@@ -7,11 +7,13 @@ from bathforge.models import (
     DrudeLorentz,
     Term,
     UnderdampedBrownian,
+    classical_correlation,
     discretise,
     evaluate,
     fit,
 )
-from bathforge.spectral import SpectralDensity
+from bathforge.spectral import Correlation, SpectralDensity, spectral_density
+from bathforge.units import HBAR
 
 GRID = np.arange(0.0, 3000.0, 1.0)
 DRUDE = DrudeLorentz(35.0, 53.0)
@@ -29,8 +31,34 @@ def test_terms_integrate_to_their_reorganisation_energy(term: Term) -> None:
     assert total == pytest.approx(term.reorganisation_energy, rel=1e-4)
 
 
-def test_fit_recovers_known_parameters() -> None:
-    result = fit(evaluate([DRUDE, *VIBRATIONS], GRID), drude=1, brownian=3)
+@pytest.mark.parametrize(
+    "term", [DRUDE, *VIBRATIONS, UnderdampedBrownian(9.0, 100.0, 300.0)]
+)
+def test_decay_and_spectral_density_belong_together(term: Term) -> None:
+    correlation = classical_correlation([term], 300.0, frames=20000, timestep=0.5)
+    density = spectral_density(correlation, 300.0)
+    low = density.energy < 2000.0
+    exact = term.over_energy(density.energy[low])
+    assert density.over_energy[low] == pytest.approx(
+        exact, abs=1e-3 * float(exact.max())
+    )
+    assert density.reorganisation_energy == pytest.approx(term.reorganisation_energy)
+
+
+def test_critical_damping_is_finite() -> None:
+    term = UnderdampedBrownian(9.0, 100.0, 200.0)
+    times = np.array([0.0, 50.0])
+    x = 100.0 * times / HBAR
+    assert term.decay(times) == pytest.approx(9.0 * (1.0 + x) * np.exp(-x))
+
+
+@pytest.mark.parametrize("length", [600.0, 4000.0])
+def test_fit_recovers_known_parameters(length: float) -> None:
+    # At 600 fs no vibration has decayed, so J itself is badly distorted.
+    correlation = classical_correlation(
+        [DRUDE, *VIBRATIONS], 300.0, round(length / 5.0), 5.0
+    )
+    result = fit(correlation, 300.0, drude=1, brownian=3)
     assert result.drude[0].reorganisation_energy == pytest.approx(35.0, rel=1e-3)
     assert result.drude[0].width == pytest.approx(53.0, rel=1e-3)
     for found, exact in zip(result.brownian, VIBRATIONS, strict=True):
@@ -39,38 +67,41 @@ def test_fit_recovers_known_parameters() -> None:
         )
         assert found.energy == pytest.approx(exact.energy, rel=1e-4)
         assert found.width == pytest.approx(exact.width, rel=1e-3)
-    assert result.difference < 1e-3
+    assert result.difference < 1e-4
+    assert result.target == pytest.approx(75.0)
     assert result.reorganisation_energy == pytest.approx(75.0, rel=1e-3)
-    assert result.target == pytest.approx(75.0, rel=0.02)
     assert len(result.terms) == 4
 
 
 def test_fit_survives_noise() -> None:
-    exact = evaluate([DRUDE, *VIBRATIONS], GRID)
-    noise = np.random.default_rng(4).normal(size=GRID.size)
-    noisy = SpectralDensity(GRID, exact.values * (1.0 + 0.1 * noise), exact.slope)
-    result = fit(noisy, drude=1, brownian=3)
-    assert result.reorganisation_energy == pytest.approx(75.0, rel=0.02)
+    exact = classical_correlation([DRUDE, *VIBRATIONS], 300.0, 400, 5.0)
+    noise = np.random.default_rng(4).normal(size=400)
+    noisy = Correlation(exact.values + 0.03 * exact.values[0] * noise, 5.0)
+    result = fit(noisy, 300.0, drude=1, brownian=3)
+    assert result.reorganisation_energy == pytest.approx(75.0, rel=0.05)
+    assert result.difference == pytest.approx(0.03, rel=0.2)
     assert [v.energy for v in result.brownian] == pytest.approx(
         [v.energy for v in VIBRATIONS], rel=0.01
     )
 
 
 def test_fit_works_with_one_kind_of_term() -> None:
-    vibration = fit(evaluate(VIBRATIONS[:1], GRID), drude=0, brownian=1)
+    alone = classical_correlation(VIBRATIONS[:1], 300.0, 400, 5.0)
+    vibration = fit(alone, 300.0, drude=0, brownian=1)
     assert vibration.drude == ()
     assert vibration.brownian[0].energy == pytest.approx(190.0, rel=1e-4)
     slow, fast = DrudeLorentz(20.0, 30.0), DrudeLorentz(30.0, 400.0)
-    pair = fit(evaluate([slow, fast], GRID), drude=2)
+    pair = fit(classical_correlation([slow, fast], 300.0, 800, 2.0), 300.0, drude=2)
     widths = sorted(term.width for term in pair.drude)
     assert widths == pytest.approx([30.0, 400.0], rel=0.01)
 
 
 def test_bad_fits_are_rejected() -> None:
+    correlation = classical_correlation([DRUDE], 300.0, 100, 5.0)
     with pytest.raises(ValueError, match="at least one term"):
-        fit(evaluate([DRUDE], GRID), drude=0)
+        fit(correlation, 300.0, drude=0)
     with pytest.raises(ValueError, match="must be positive"):
-        fit(SpectralDensity(GRID, -GRID, -1.0))
+        fit(Correlation(-correlation.values, 5.0), 300.0)
 
 
 @pytest.mark.parametrize("count", [1, 7, 200])
