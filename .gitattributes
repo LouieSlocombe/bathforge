@@ -2,4 +2,3 @@
 
 *.sh text eol=lf
 *.traj binary
-
