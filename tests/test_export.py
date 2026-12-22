@@ -1,0 +1,116 @@
+"""Tests for plain files and exports to other codes."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from bathforge.export import (
+    QUTIP_TIME_UNIT,
+    Bath,
+    qutip_environments,
+    read_bath,
+    write_bath,
+)
+from bathforge.models import (
+    DrudeLorentz,
+    Term,
+    UnderdampedBrownian,
+    discretise,
+    evaluate,
+    fit,
+)
+from bathforge.series import FloatArray
+from bathforge.spectral import quantum_correlation
+
+GRID = np.arange(0.0, 3000.0, 2.0)
+TERMS = (DrudeLorentz(35.0, 53.0), UnderdampedBrownian(20.0, 740.0, 30.0))
+
+
+class Unknown:
+    """A term that no other code knows."""
+
+    reorganisation_energy = 1.0
+
+    def over_energy(self, energy: FloatArray) -> FloatArray:
+        """Return a flat J/(hbar*w)."""
+        return np.ones_like(energy)
+
+
+@pytest.mark.parametrize("term", TERMS)
+def test_qutip_recovers_the_reorganisation_energy(term: Term) -> None:
+    environment = qutip_environments([term], 300.0)[0]
+    x = np.geomspace(1e-3, 1e7, 200_001)
+    lam = np.trapezoid(environment.spectral_density(x) / x, x) / np.pi
+    assert lam == pytest.approx(term.reorganisation_energy, rel=1e-3)
+    assert environment.spectral_density(GRID[1:]) == pytest.approx(
+        np.pi * evaluate([term], GRID).values[1:]
+    )
+
+
+@pytest.mark.parametrize("term", TERMS)
+def test_qutip_expansion_has_the_same_correlation_function(term: Term) -> None:
+    # HEOM uses this expansion. QuTiP's correlation_function() is less accurate for
+    # vibrations, because it cuts the frequency integral off at w0 + 25 gamma.
+    times = np.array([20.0, 50.0, 120.0, 300.0])
+    environment = qutip_environments([term], 300.0)[0]
+    expansion = environment.approximate("matsubara", Nk=100)
+    theirs = expansion.correlation_function(times / QUTIP_TIME_UNIT)
+    wide = np.append(0.0, np.geomspace(0.01, 60000.0, 40000))
+    ours = quantum_correlation(evaluate([term], wide), 300.0, times)
+    # The slow Drude tail beyond the end of the grid accounts for the 0.1%.
+    assert theirs == pytest.approx(ours, rel=1e-3)
+
+
+def test_qutip_rejects_unknown_terms() -> None:
+    with pytest.raises(TypeError, match="Unknown"):
+        qutip_environments([Unknown()], 300.0)
+
+
+def test_files_hold_everything(tmp_path: Path) -> None:
+    density = evaluate(TERMS, GRID)
+    bath = Bath(
+        density,
+        300.0,
+        error=0.1 * density.values,
+        reorganisation_error=1.5,
+        fit=fit(density, 1, 1),
+        modes=discretise(density, 5),
+        metadata={"source": "test"},
+    )
+    paths = write_bath(bath, tmp_path / "BCL.371")
+    assert [path.name for path in paths] == ["BCL.371.csv", "BCL.371.json"]
+    text = json.loads(paths[1].read_text())
+    assert text["units"]["energy"] == "cm^-1"
+    assert "lambda = int_0^inf J(w)/w dw" in text["convention"]
+
+    back = read_bath(tmp_path / "BCL.371")
+    assert back.density.reorganisation_energy == density.reorganisation_energy
+    assert back.error is not None
+    assert (back.error == bath.error).all()
+    assert (back.density.values == density.values).all()
+    assert back.fit is not None
+    assert bath.fit is not None
+    assert back.fit.terms == bath.fit.terms
+    assert back.modes is not None
+    assert back.modes.reorganisation.sum() == pytest.approx(
+        density.reorganisation_energy
+    )
+    assert (back.temperature, back.reorganisation_error) == (300.0, 1.5)
+    assert back.metadata == {"source": "test"}
+
+
+def test_files_without_optional_parts(tmp_path: Path) -> None:
+    write_bath(Bath(evaluate(TERMS, GRID), 77.0), tmp_path / "plain")
+    back = read_bath(tmp_path / "plain")
+    assert (back.error, back.fit, back.modes) == (None, None, None)
+
+
+def test_other_conventions_are_not_read(tmp_path: Path) -> None:
+    _, path = write_bath(Bath(evaluate(TERMS, GRID), 77.0), tmp_path / "bath")
+    text = json.loads(path.read_text())
+    text["convention"] = "lambda = (1/pi) int J(w)/w dw"
+    path.write_text(json.dumps(text))
+    with pytest.raises(ValueError, match="unknown convention"):
+        read_bath(tmp_path / "bath")
