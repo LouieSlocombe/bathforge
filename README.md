@@ -30,27 +30,49 @@ python -m pip install gpu4pyscf-cuda12x
 
 ## Use
 
-The analysis core turns excitation energies along a trajectory into a spectral
-density. Energies are in cm⁻¹, times in fs and temperatures in K:
+Only the analysis stage exists so far. It turns excitation energies along
+trajectories into spectral densities J(ω). Each input file is one trajectory, with
+a row per frame and a column per site. Describe the run in a TOML file:
 
-```python
-from bathforge.analysis import Settings, estimate
-from bathforge.series import read_gaps
-
-settings = Settings(temperature=300.0, max_lag=2000.0)
-sites = read_gaps(["run1.csv", "run2.csv"], timestep=5.0, unit="eV")
-for name, series in sites.items():
-    result = estimate(series, settings)
-    lam = result.density.reorganisation_energy
-    print(f"{name}: {lam:.1f} +/- {result.reorganisation_error:.1f} cm^-1")
+```toml
+[analysis]
+files = ["run1.csv", "run2.csv"]
+unit = "eV"
+timestep = 5.0       # fs between frames
+temperature = 300.0  # K
+max_lag = 2000.0     # fs, longest lag of the correlation function
+drude = 1            # overdamped terms to fit
+brownian = 3         # damped vibrations to fit
+modes = 50           # discrete modes to compute from the fit
+output = "results"
 ```
 
-`bathforge.analysis.convergence` repeats the analysis with shorter trajectories
-and wider frame spacing.
+```sh
+bathforge analyse bath.toml
+```
+
+For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
+it holds the reorganisation energy, fit, modes, software versions and checksums of
+the inputs. `results/config.toml` repeats the run.
+
+The saved J(ω) is smoothed by a window, which can be changed with `window`. Fits
+use the correlation function before smoothing, so fitted peaks can look narrower
+than the saved J(ω).
+
+The same steps are available from Python, with energies in cm⁻¹, times in fs and
+temperatures in K:
+
+| Module | Purpose |
+| --- | --- |
+| `bathforge.series` | Read energy gaps |
+| `bathforge.analysis` | J(ω) with error bars, and convergence checks |
+| `bathforge.models` | Fit analytic terms and compute discrete modes |
+| `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
+| `bathforge.export` | Read and write results, and convert fits to QuTiP |
 
 J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many
-papers and codes use a J(ω) that is larger by a factor of π. The documentation of
-`bathforge.spectral` gives the full convention.
+papers and codes, including QuTiP, use a J(ω) that is larger by a factor of π. The
+documentation of `bathforge.spectral` gives the full convention.
 
 ## Development
 

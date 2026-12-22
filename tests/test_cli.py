@@ -1,0 +1,125 @@
+"""Tests for the configuration file and the analysis stage."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from bathforge.__main__ import main
+from bathforge.config import dump_config, load_config
+from bathforge.export import read_bath
+from bathforge.units import BOLTZMANN, HBAR
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    """Write two trajectories of a two-site system and a configuration file."""
+    rng = np.random.default_rng(8)
+    time = np.arange(6000) * 5.0
+    for run in (1, 2):
+        columns = []
+        for lam, mode in ((30.0, 180.0), (15.0, 740.0)):
+            size = np.sqrt(2.0 * lam * BOLTZMANN * 300.0)
+            # Phase noise gives the vibration a finite width.
+            phase = mode / HBAR * time + np.cumsum(rng.normal(0.0, 0.08, time.size))
+            columns.append(12500.0 + np.sqrt(2.0) * size * np.cos(phase))
+        np.savetxt(
+            tmp_path / f"run{run}.csv", np.transpose(columns), header="A B", comments=""
+        )
+    path = tmp_path / "bath.toml"
+    path.write_text(
+        '[analysis]\nfiles = ["run1.csv", "run2.csv"]\ntimestep = 5\n'
+        'temperature = 300.0\nunit = "cm-1"\noutput = "results"\nmax_lag = 1500.0\n'
+        "brownian = 1\nmodes = 4\n"
+    )
+    return path
+
+
+def test_analysis_runs_from_a_file(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["analyse", str(config)]) == 0
+    assert "A  30." in capsys.readouterr().out
+    output = config.parent / "results"
+    assert sorted(p.name for p in output.iterdir()) == [
+        "A.csv",
+        "A.json",
+        "B.csv",
+        "B.json",
+        "config.toml",
+    ]
+    bath = read_bath(output / "B")
+    assert bath.density.reorganisation_energy == pytest.approx(15.0, rel=0.02)
+    assert bath.fit is not None
+    assert bath.fit.brownian[0].energy == pytest.approx(740.0, abs=5.0)
+    # The phase noise gives a width of 0.08^2 hbar/dt = 6.8 cm^-1. Fitting smoothed
+    # data would give about 25 cm^-1.
+    assert bath.fit.brownian[0].width == pytest.approx(6.8, abs=3.0)
+    assert bath.modes is not None
+    assert bath.modes.energy.size == 4
+    assert set(bath.metadata["versions"]) == {"python", "bathforge", "numpy", "scipy"}
+    assert len(bath.metadata["inputs"]) == 2
+
+
+def test_a_run_can_be_repeated_from_its_own_record(config: Path) -> None:
+    assert main(["analyse", str(config)]) == 0
+    output = config.parent / "results"
+    before = {p.name: p.read_bytes() for p in output.iterdir()}
+    assert main(["analyse", str(output / "config.toml"), "--overwrite"]) == 0
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == before
+    record = load_config(output / "config.toml")
+    assert record == load_config(config)
+    assert dump_config(record) == (output / "config.toml").read_text()
+
+
+def test_results_are_not_overwritten_by_accident(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["analyse", str(config)]) == 0
+    assert main(["analyse", str(config)]) == 1
+    assert "already holds results" in capsys.readouterr().err
+
+
+def test_fit_and_modes_are_optional(config: Path) -> None:
+    text = config.read_text().replace("brownian = 1\nmodes = 4\n", "")
+    text = text.replace("max_lag = 1500.0\n", "")
+    config.write_text(text)
+    assert main(["analyse", str(config)]) == 0
+    data = json.loads((config.parent / "results" / "A.json").read_text())
+    assert (data["fit"], data["modes"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("timestep = 5\n", "", "missing: timestep"),
+        ("timestep = 5", "timestep = '5'", "wrong type of value for timestep"),
+        ("timestep = 5", "timestep = true", "wrong type of value for timestep"),
+        ("modes = 4", "mode = 4", "unknown setting: mode"),
+        ("brownian = 1", "brownian = 0", "computed from a fit"),
+        ("brownian = 1", "brownian = -1", "cannot be negative"),
+        ("[analysis]", "[analyses]", "one table"),
+        ('["run1.csv", "run2.csv"]', "[]", "list of file names"),
+        ("run1.csv", "missing.csv", "missing.csv"),
+        ('["run1.csv", "run2.csv"]', "[1]", "list of file names"),
+        ("[analysis]", "[analysis", "bath.toml is not valid TOML"),
+    ],
+)
+def test_mistakes_in_the_file_are_explained(
+    config: Path, capsys: pytest.CaptureFixture[str], old: str, new: str, message: str
+) -> None:
+    config.write_text(config.read_text().replace(old, new))
+    assert main(["analyse", str(config)]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_site_names_cannot_leave_the_output_directory(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        path.write_text(path.read_text().replace("A B", "../A B"))
+    assert main(["analyse", str(config)]) == 1
+    assert "file names" in capsys.readouterr().err
+    assert not (config.parent / "results").exists()
