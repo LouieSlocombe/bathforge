@@ -52,8 +52,8 @@ bathforge analyse bath.toml
 ```
 
 For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
-it holds the reorganisation energy, fit, modes, software versions and checksums of
-the inputs. `results/config.toml` repeats the run.
+it holds the reorganisation energy, fit, modes, software versions, git commit of
+bathforge and checksums of the inputs. `results/config.toml` repeats the run.
 
 The saved J(ω) is smoothed by a window, which can be changed with `window`. Fits
 use the correlation function before smoothing, so fitted peaks can look narrower

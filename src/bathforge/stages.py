@@ -1,10 +1,7 @@
 """The stages of a bathforge run, as called by the command line."""
 
-import hashlib
-import platform
 import re
 from collections.abc import Sequence
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +9,7 @@ from .analysis import estimate
 from .config import AnalysisConfig, dump_config
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
+from .provenance import provenance
 from .series import GapSeries, read_gaps
 from .spectral import autocorrelation, lag_count
 
@@ -24,8 +22,9 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
 
     The output directory gets ``<site>.csv`` and ``<site>.json`` for each site, and
     ``config.toml``, which repeats the run. Each JSON file records the software
-    versions and a checksum of every input file. ``manifest.txt`` lists the site
-    files, so that a later run with ``overwrite`` can remove those it does not replace.
+    versions, the git commit of bathforge and a checksum of every input file.
+    ``manifest.txt`` lists the site files, so that a later run with ``overwrite`` can
+    remove those it does not replace.
 
     Args:
         config: What to analyse and how.
@@ -43,16 +42,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     if record.exists() and not overwrite:
         msg = f"{config.output} already holds results; choose another output directory"
         raise FileExistsError(msg)
-    metadata = {
-        "versions": {
-            "python": platform.python_version(),
-            **{name: version(name) for name in ("bathforge", "numpy", "scipy")},
-        },
-        "inputs": {
-            str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in config.files
-        },
-    }
+    metadata = provenance(config.files)
     baths = {
         name: _analyse_site(series, config, metadata) for name, series in sites.items()
     }

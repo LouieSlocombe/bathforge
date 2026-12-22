@@ -9,6 +9,7 @@ import pytest
 from bathforge.__main__ import main
 from bathforge.config import dump_config, load_config
 from bathforge.export import read_bath
+from bathforge.provenance import code_state
 from bathforge.units import BOLTZMANN, HBAR
 
 
@@ -60,6 +61,7 @@ def test_analysis_runs_from_a_file(
     assert bath.modes is not None
     assert bath.modes.energy.size == 4
     assert set(bath.metadata["versions"]) == {"python", "bathforge", "numpy", "scipy"}
+    assert bath.metadata["code"] == code_state()
     assert len(bath.metadata["inputs"]) == 2
     assert bath.metadata["settings"] == {
         "correction": "harmonic",
