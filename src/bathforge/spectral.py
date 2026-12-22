@@ -23,11 +23,13 @@ that this could be accidental or reflect unconverged dynamics.
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .series import FloatArray, GapSeries
 from .units import HBAR, thermal_energy
 
 _GAUSSIAN_WIDTHS = 3.0
+_TIMES_PER_GROUP = 32
 
 
 @dataclass(frozen=True, eq=False)
@@ -207,3 +209,49 @@ def spectral_density(
     prefactor = 2.0 / (np.pi * HBAR)
     slope = prefactor * float(integral[0]) / (2.0 * thermal)
     return SpectralDensity(energy, prefactor * factor * integral, slope)
+
+
+def quantum_correlation(
+    density: SpectralDensity, temperature: float, times: FloatArray
+) -> NDArray[np.complexfloating]:
+    """Return the quantum bath correlation function C(t) in cm^-2.
+
+    This is the integral of J [coth(beta hbar w/2) cos(w t) - i sin(w t)] over
+    hbar*w. Its value is reliable up to about 2 pi hbar divided by the grid spacing.
+
+    Args:
+        density: The spectral density.
+        temperature: Temperature in K.
+        times: Times in fs.
+    """
+    thermal = thermal_energy(temperature)
+    even, odd = thermal_weight(density, thermal), density.values
+    real, imaginary = fourier_integrals(density.energy, even, odd, times)
+    return real - 1j * imaginary
+
+
+def thermal_weight(density: SpectralDensity, thermal: float) -> FloatArray:
+    """Return J coth(hbar*w / 2 k_B T), including its limit at zero frequency."""
+    weight = np.empty_like(density.values)
+    weight[0] = 2.0 * thermal * density.slope
+    weight[1:] = density.values[1:] / np.tanh(density.energy[1:] / (2.0 * thermal))
+    return weight
+
+
+def fourier_integrals(
+    energy: FloatArray, even: FloatArray, odd: FloatArray, times: FloatArray
+) -> tuple[FloatArray, FloatArray]:
+    """Integrate ``even`` cos(x t/hbar) and ``odd`` sin(x t/hbar) over x = energy.
+
+    Times are handled in small groups to keep the memory use low.
+    """
+    steps = np.diff(energy)
+    weights = 0.5 * (np.append(steps, 0.0) + np.append(0.0, steps))
+    even, odd = weights * even, weights * odd
+    cosines, sines = np.empty(times.size), np.empty(times.size)
+    for start in range(0, times.size, _TIMES_PER_GROUP):
+        group = slice(start, start + _TIMES_PER_GROUP)
+        phase = np.outer(times[group], energy / HBAR)
+        cosines[group] = np.cos(phase) @ even
+        sines[group] = np.sin(phase) @ odd
+    return cosines, sines
