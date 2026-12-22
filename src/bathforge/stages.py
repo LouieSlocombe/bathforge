@@ -2,7 +2,6 @@
 
 import json
 import math
-import re
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
@@ -10,13 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from .analysis import convergence, estimate, fit_errors, mean_error
-from .config import AnalysisConfig, SpectraConfig, StageConfig, dump_config
+from .config import AnalysisConfig, SpectraConfig
 from .correlations import SiteCorrelations, correlate_sites
 from .disorder import slow_disorder
 from .export import Bath, read_bath, write_bath, write_spectrum
 from .hamiltonian import ExcitonHamiltonian, read_hamiltonian
 from .models import discretise, evaluate, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
+from .results import MANIFEST, SAFE_NAME, check_free, finish_output, start_output
 from .series import GapSeries, read_gaps
 from .spectra import (
     DisorderSampling,
@@ -28,9 +28,6 @@ from .spectra import (
 )
 from .spectral import autocorrelation, lag_count
 
-_SAFE_NAME = re.compile(r"\w[\w.+-]*")
-_MANIFEST = "manifest.txt"
-_RECORD = "config.toml"
 _CORRELATIONS = "correlations"
 _COUPLED = "coupled"
 
@@ -64,13 +61,13 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         if list(snapshots) != list(sites):
             msg = f"snapshots have sites {list(snapshots)}, not {list(sites)}"
             raise ValueError(msg)
-    if bad := [name for name in sites if not _SAFE_NAME.fullmatch(name)]:
+    if bad := [name for name in sites if not SAFE_NAME.fullmatch(name)]:
         msg = f"site names must also work as file names, got {', '.join(bad)}"
         raise ValueError(msg)
     if _CORRELATIONS in sites:
         msg = f"a site cannot be called {_CORRELATIONS}, the name of another file"
         raise ValueError(msg)
-    _check_free(config.output, overwrite)
+    check_free(config.output, overwrite)
     metadata = provenance([*config.files, *config.snapshots])
     sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
@@ -87,19 +84,19 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
             found = shared.significant().items()
             messages += [message for pair, message in found if name in pair]
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
-    _start_output(config.output, names)
+    start_output(config.output, names)
     if shared is not None:
         _write_correlations(shared, config.output / f"{_CORRELATIONS}.json", metadata)
     for name, bath in baths.items():
         write_bath(bath, config.output / name)
-    _finish_output(config)
+    finish_output(config)
     _show_warnings({name: bath.metadata["warnings"] for name, bath in baths.items()})
     return baths
 
 
 def read_baths(directory: str | Path) -> dict[str, Bath]:
     """Read every site saved by `run_analysis`, in the order of its input files."""
-    manifest = Path(directory) / _MANIFEST
+    manifest = Path(directory) / MANIFEST
     if not manifest.exists():
         msg = f"{directory} has no results of the analysis stage"
         raise FileNotFoundError(msg)
@@ -130,7 +127,7 @@ def run_spectra(
         ResultWarning: If a spectrum may be unreliable. The messages are also saved.
     """
     baths = read_baths(config.baths)
-    _check_free(config.output, overwrite)
+    check_free(config.output, overwrite)
     metadata = provenance(
         [config.baths / f"{site}{end}" for site in baths for end in (".csv", ".json")]
         + ([] if config.hamiltonian is None else [config.hamiltonian])
@@ -162,10 +159,10 @@ def run_spectra(
             "warnings": messages,
         }
     names = [f"{name}{end}" for name in spectra for end in (".csv", ".json")]
-    _start_output(config.output, names)
+    start_output(config.output, names)
     for name, result in spectra.items():
         write_spectrum(result, config.output / name, records[name])
-    _finish_output(config)
+    finish_output(config)
     _show_warnings({name: record["warnings"] for name, record in records.items()})
     return spectra
 
@@ -207,19 +204,6 @@ def _coupled(
     return disordered_spectrum(*system, disorder, grid=grid)
 
 
-def _check_free(directory: Path, overwrite: bool) -> None:
-    """Raise an error if a directory holds results that must be kept."""
-    if (directory / _RECORD).exists() and not overwrite:
-        msg = f"{directory} already holds results; choose another output directory"
-        raise FileExistsError(msg)
-
-
-def _finish_output(config: StageConfig) -> None:
-    """Save the configuration, which marks the results as complete."""
-    text = dump_config(config)
-    (config.output / _RECORD).write_text(text, encoding="utf-8")
-
-
 def _show_warnings(messages: Mapping[str, Sequence[str]]) -> None:
     """Give each saved warning once, with the names of the results it concerns."""
     names: dict[str, list[str]] = {}
@@ -235,18 +219,6 @@ def _read(
 ) -> dict[str, GapSeries]:
     """Read energy gaps with the units and time column of the configuration."""
     return read_gaps(files, timestep, config.unit, config.time_column, config.time_unit)
-
-
-def _start_output(directory: Path, names: Sequence[str]) -> None:
-    """Remove the files of an earlier run and record the names of the new ones."""
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = directory / _MANIFEST
-    if manifest.exists():
-        for name in manifest.read_text(encoding="utf-8").splitlines():
-            # An edited manifest must not reach files outside the directory.
-            if _SAFE_NAME.fullmatch(name):
-                (directory / name).unlink(missing_ok=True)
-    manifest.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
 
 
 def _write_correlations(

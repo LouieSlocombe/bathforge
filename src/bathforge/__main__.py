@@ -5,7 +5,7 @@ import sys
 from collections.abc import Sequence
 
 from . import __version__
-from .config import load_config, load_spectra_config
+from .config import load_config, load_dynamics_config, load_spectra_config
 from .provenance import recorded_warnings
 from .stages import run_analysis, run_spectra
 
@@ -92,7 +92,22 @@ def _spectra(path: str, overwrite: bool) -> None:
     print(f"Results are in {config.output}")
 
 
+def _dynamics(path: str, overwrite: bool) -> None:
+    """Run or resume the classical dynamics stage."""
+    # OpenMM takes a while to load, and the other stages do not need it.
+    from .dynamics import run_dynamics  # noqa: PLC0415
+
+    config = load_dynamics_config(path)
+    files = run_dynamics(config, overwrite=overwrite)
+    print(f"{len(files)} trajectory files are in {config.output}")
+
+
 _STAGES = {
+    "dynamics": (
+        _dynamics,
+        "run or resume classical molecular dynamics",
+        "Run classical dynamics, or continue it, using the [dynamics] table.",
+    ),
     "analyse": (
         _analyse,
         "turn energy gaps into spectral densities",

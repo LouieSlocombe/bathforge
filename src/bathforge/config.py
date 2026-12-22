@@ -11,6 +11,9 @@ from typing import Any
 from .analysis import Settings
 from .spectra import DisorderSampling, TimeGrid
 
+_ROUNDING = 1e-9
+"""Relative rounding error allowed when one time must be a multiple of another."""
+
 
 @dataclass(frozen=True)
 class AnalysisConfig:
@@ -154,10 +157,98 @@ class SpectraConfig:
         return TimeGrid(self.step, self.length, self.broadening)
 
 
-StageConfig = AnalysisConfig | SpectraConfig
+@dataclass(frozen=True)
+class DynamicsConfig:
+    """The ``[dynamics]`` table of a configuration file. Times are in fs.
+
+    Attributes:
+        system: OpenMM system as an XML file, without a barostat.
+        structure: PDB or mmCIF file with the atoms, positions and periodic box.
+        output: Directory for the results.
+        temperature: Temperature in K.
+        duration: Length of the production run.
+        save_every: Time between saved frames.
+        checkpoint_every: Time between checkpoints. An interrupted run loses at most
+            this much.
+        timestep: Integration step.
+        friction: Friction of the thermostat in 1/ps.
+        pressure: Pressure in bar, or 0 for a fixed volume.
+        restraints: Force constant in kJ/mol/nm^2 for each stage of the equilibration.
+            They hold every heavy atom outside water and ions near its first position.
+        stage_time: Length of each stage of the equilibration.
+        starts: Number of structures to save as starting points for other runs. They
+            are spread evenly over the production run.
+        seed: Seed of the random numbers, 1 or more.
+        platform: OpenMM platform; by default the fastest.
+    """
+
+    system: Path
+    structure: Path
+    output: Path
+    temperature: float
+    duration: float
+    save_every: float
+    checkpoint_every: float
+    timestep: float = 2.0
+    friction: float = 1.0
+    pressure: float = 1.0
+    restraints: tuple[float, ...] = (1000.0, 300.0, 100.0, 30.0, 10.0, 0.0)
+    stage_time: float = 1e5
+    starts: int = 0
+    seed: int = 1
+    platform: str | None = None
+
+    def __post_init__(self) -> None:
+        """Reject combinations that cannot work before any work is done."""
+        positive = ("temperature", "duration", "save_every", "checkpoint_every")
+        for name in (*positive, "timestep", "stage_time", "seed"):
+            if not getattr(self, name) > 0.0:
+                msg = f"{name} must be above zero"
+                raise ValueError(msg)
+        if min(self.friction, self.pressure, self.starts, *self.restraints) < 0.0:
+            msg = "friction, pressure, starts and restraints cannot be negative"
+            raise ValueError(msg)
+        if min(self.steps_per_frame, self.steps_per_stage) and (
+            self.starts > self.chunks * self.frames_per_chunk
+        ):
+            msg = f"{self.starts} starts need at least as many saved frames"
+            raise ValueError(msg)
+
+    @property
+    def steps_per_frame(self) -> int:
+        """Integration steps between saved frames."""
+        return _multiple(self, "save_every", "timestep")
+
+    @property
+    def frames_per_chunk(self) -> int:
+        """Saved frames between checkpoints."""
+        return _multiple(self, "checkpoint_every", "save_every")
+
+    @property
+    def chunks(self) -> int:
+        """Checkpoints in the production run."""
+        return _multiple(self, "duration", "checkpoint_every")
+
+    @property
+    def steps_per_stage(self) -> int:
+        """Integration steps in each stage of the equilibration."""
+        return _multiple(self, "stage_time", "timestep")
+
+
+def _multiple(config: DynamicsConfig, longer: str, shorter: str) -> int:
+    """Return how often one time fits into another, which must be a whole number."""
+    ratio = getattr(config, longer) / getattr(config, shorter)
+    if ratio < 1.0 - _ROUNDING or abs(ratio - round(ratio)) > _ROUNDING * ratio:
+        msg = f"{longer} must be a multiple of {shorter}"
+        raise ValueError(msg)
+    return round(ratio)
+
+
+StageConfig = AnalysisConfig | SpectraConfig | DynamicsConfig
 _TABLES: dict[str, type[StageConfig]] = {
     "analysis": AnalysisConfig,
     "spectra": SpectraConfig,
+    "dynamics": DynamicsConfig,
 }
 
 
@@ -175,6 +266,11 @@ def load_config(path: str | Path) -> AnalysisConfig:
 def load_spectra_config(path: str | Path) -> SpectraConfig:
     """Read and check the ``[spectra]`` table; see `load_config`."""
     return _load(Path(path), SpectraConfig)
+
+
+def load_dynamics_config(path: str | Path) -> DynamicsConfig:
+    """Read and check the ``[dynamics]`` table; see `load_config`."""
+    return _load(Path(path), DynamicsConfig)
 
 
 def dump_config(config: StageConfig) -> str:

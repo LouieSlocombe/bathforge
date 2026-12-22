@@ -30,7 +30,9 @@ python -m pip install gpu4pyscf-cuda12x
 
 ## Use
 
-The simulation stages do not exist yet. The analysis stage turns excitation energies along
+### Analysis
+
+The analysis stage turns excitation energies along
 trajectories into spectral densities J(ω). Each input file is one trajectory, with
 a row per frame and a column per site. Describe the run in a TOML file:
 
@@ -109,6 +111,27 @@ with `bathforge.hamiltonian`. Disorder uses the widths that the analysis found f
 `snapshots`, or those given as `disorder = [80.0, 90.0]`. The saved lineshapes leave out
 the frequency prefactors of absorption and emission.
 
+### Classical dynamics
+
+`bathforge dynamics bath.toml` equilibrates a system with restraints that are released
+in stages, then runs dynamics with OpenMM. It needs a prepared OpenMM system, because
+bathforge cannot build one from a PDB file yet.
+
+```toml
+[dynamics]
+system = "system.xml"       # OpenMM system without a barostat
+structure = "system.cif"    # atoms, positions and periodic box
+output = "dynamics"
+temperature = 300.0
+duration = 1e8              # fs
+save_every = 1e4
+checkpoint_every = 1e6
+starts = 16                 # starting structures for QM/MM, spread over the run
+```
+
+If a run is interrupted, the same command continues it from the last checkpoint. Frames
+are saved without wrapping molecules into the periodic box.
+
 ### Python
 
 The same steps are available from Python, with energies in cm⁻¹, times in fs and
@@ -123,6 +146,7 @@ temperatures in K:
 | `bathforge.models` | Fit analytic terms and compute discrete modes |
 | `bathforge.hamiltonian` | Site energies, couplings and transition dipoles of coupled sites |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
+| `bathforge.dynamics` | Classical dynamics with OpenMM |
 | `bathforge.export` | Read and write results, and convert fits and coupled sites to QuTiP |
 
 J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many
