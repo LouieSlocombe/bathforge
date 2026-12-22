@@ -59,6 +59,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if missing := bath.metadata["missing_frames"]:
             line += f"  ({missing} of {bath.metadata['frames']} frames missing)"
         print(line)
+        if slow := bath.metadata["disorder"]:
+            print(
+                f"    disorder slower than {slow['timescale'] / 1000.0:g} ps, which is "
+                f"not in J: {slow['width']:.0f}"
+            )
         if bath.fit is not None:
             print(
                 f"    fit: {bath.fit.reorganisation_energy:.1f}, misses C(t) by "

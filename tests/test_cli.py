@@ -164,6 +164,41 @@ def test_convergence_checks_are_saved(
     assert load_config(output / "config.toml") == load_config(config)
 
 
+def test_slow_disorder_is_reported_apart_from_the_bath(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rng = np.random.default_rng(3)
+    variances = 2.0 * BOLTZMANN * 300.0 * np.array([30.0, 15.0]) + 90.0**2
+    frames = rng.normal(12500.0, np.sqrt(variances), size=(4000, 2))
+    path = config.parent / "long.csv"
+    np.savetxt(path, frames, header="A B", comments="")
+    config.write_text(
+        config.read_text() + 'snapshots = ["long.csv"]\nsnapshot_spacing = 1e5\n'
+    )
+    assert main(["analyse", str(config)]) == 0
+    assert "disorder slower than 30 ps, which is not in J: " in capsys.readouterr().out
+    for site in "AB":
+        bath = read_bath(config.parent / "results" / site)
+        disorder = bath.metadata["disorder"]
+        assert disorder["width"] == pytest.approx(90.0, rel=0.05)
+        assert str(path) in bath.metadata["inputs"]
+
+    path.write_text(path.read_text().replace("A B", "A C"))
+    assert main(["analyse", str(config), "--overwrite"]) == 1
+    assert "snapshots have sites ['A', 'C']" in capsys.readouterr().err
+
+
+def test_the_table_of_the_stage_is_needed(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.write_text("")
+    assert main(["analyse", str(config)]) == 1
+    assert "has no [analysis] table" in capsys.readouterr().err
+    config.write_text("analysis = 1")
+    assert main(["analyse", str(config)]) == 1
+    assert "must have a table [analysis]" in capsys.readouterr().err
+
+
 def test_correlated_sites_are_reported(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -275,11 +310,14 @@ def test_the_quantum_correction_is_recorded(config: Path) -> None:
         ("modes = 4", "mode = 4", "unknown setting: mode"),
         ("brownian = 1", "brownian = 0", "computed from a fit"),
         ("brownian = 1", "brownian = -1", "cannot be negative"),
-        ("[analysis]", "[analyses]", "one table"),
-        ('["run1.csv", "run2.csv"]', "[]", "list of file names"),
+        ("[analysis]", "[analyses]", "unknown table or setting: analyses"),
+        ("[analysis]", "analysis = 1\n[analysis.x]", "is not valid TOML"),
+        ("[analysis]", "", "unknown table or setting: files"),
+        ('["run1.csv", "run2.csv"]', "[]", "at least one file name"),
+        ("modes = 4", 'snapshots = ["run1.csv"]', "must be given together"),
         ("run1.csv", "missing.csv", "missing.csv"),
-        ('["run1.csv", "run2.csv"]', "[1]", "wrong type of entry in files"),
-        ("modes = 4", "strides = [1.5]", "wrong type of entry in strides"),
+        ('["run1.csv", "run2.csv"]', "[1]", "wrong type of value for files"),
+        ("modes = 4", "strides = [1.5]", "wrong type of value for strides"),
         ("modes = 4", "strides = [1]", "strides must be 2 or more"),
         ("modes = 4", "fractions = [1.0]", "between 0 and 1"),
         ("[analysis]", "[analysis", "bath.toml is not valid TOML"),

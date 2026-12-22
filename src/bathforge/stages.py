@@ -5,13 +5,14 @@ import math
 import re
 import warnings
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from .analysis import convergence, estimate, fit_errors
 from .config import AnalysisConfig, dump_config
 from .correlations import SiteCorrelations, correlate_sites
+from .disorder import slow_disorder
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
@@ -45,13 +46,13 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         ResultWarning: If a result may be unreliable. The messages are also saved in
             the JSON file of each site they concern.
     """
-    sites = read_gaps(
-        config.files,
-        config.timestep,
-        config.unit,
-        config.time_column,
-        config.time_unit,
-    )
+    sites = _read(config, config.files, config.timestep)
+    snapshots = {}
+    if config.snapshot_spacing is not None:
+        snapshots = _read(config, config.snapshots, config.snapshot_spacing)
+        if list(snapshots) != list(sites):
+            msg = f"snapshots have sites {list(snapshots)}, not {list(sites)}"
+            raise ValueError(msg)
     if bad := [name for name in sites if not _SAFE_NAME.fullmatch(name)]:
         msg = f"site names must also work as file names, got {', '.join(bad)}"
         raise ValueError(msg)
@@ -62,7 +63,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     if record.exists() and not overwrite:
         msg = f"{config.output} already holds results; choose another output directory"
         raise FileExistsError(msg)
-    metadata = provenance(config.files)
+    metadata = provenance([*config.files, *config.snapshots])
     sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
     names = [f"{name}{end}" for name in sites for end in (".csv", ".json")]
@@ -73,7 +74,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         names.append(f"{_CORRELATIONS}.json")
     for name, series in sites.items():
         with recorded_warnings() as messages:
-            bath = _analyse_site(series, config, metadata)
+            bath = _analyse_site(series, config, metadata, snapshots.get(name))
         if shared is not None:
             found = shared.significant().items()
             messages += [message for pair, message in found if name in pair]
@@ -88,6 +89,13 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         for message in bath.metadata["warnings"]:
             warnings.warn(f"{name}: {message}", ResultWarning, stacklevel=2)
     return baths
+
+
+def _read(
+    config: AnalysisConfig, files: Sequence[Path], timestep: float
+) -> dict[str, GapSeries]:
+    """Read energy gaps with the units and time column of the configuration."""
+    return read_gaps(files, timestep, config.unit, config.time_column, config.time_unit)
 
 
 def _start_output(directory: Path, names: Sequence[str]) -> None:
@@ -118,13 +126,20 @@ def _write_correlations(
 
 
 def _analyse_site(
-    series: GapSeries, config: AnalysisConfig, metadata: dict[str, Any]
+    series: GapSeries,
+    config: AnalysisConfig,
+    metadata: dict[str, Any],
+    snapshots: GapSeries | None,
 ) -> Bath:
     """Compute the bath of one site, with a fit and modes if asked for."""
     result = estimate(series, config.settings)
     points = []
     if config.fractions or config.strides:
         points = convergence(series, config.settings, config.fractions, config.strides)
+    disorder = None
+    if snapshots is not None:
+        slow = slow_disorder(snapshots, series, config.max_lag)
+        disorder = {**asdict(slow), "width": slow.width}
     fitted = modes = None
     if config.drude + config.brownian:
         correlation = autocorrelation(series, config.max_lag)
@@ -153,6 +168,7 @@ def _analyse_site(
             "missing_frames": series.missing,
             "mean_gap": series.mean,
             "blocks": result.blocks,
+            "disorder": disorder,
             "convergence": [
                 {
                     "fraction": point.fraction,

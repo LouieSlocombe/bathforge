@@ -76,6 +76,12 @@ The columns of a file must come from the same trajectory. With two or more sites
 warning is given when a correlation is too large to be chance, because spectra and HEOM
 calculations with a separate bath for each site would ignore it.
 
+Motion slower than the trajectories is not in J(ω), and acts as static disorder. To
+estimate it, set `snapshots` to files with widely spaced frames of a long trajectory,
+and `snapshot_spacing` to the time between them. The disorder is reported separately,
+and leaves out the fluctuations already in J(ω). The snapshots must use the same
+dynamics and method as `files`, or the difference counts as disorder.
+
 The convergence checks report the integral of |J − J_part|/ω relative to λ, and warn
 above 10% for the largest fraction or the smallest stride.
 
@@ -91,6 +97,7 @@ temperatures in K:
 | `bathforge.series` | Read energy gaps |
 | `bathforge.analysis` | J(ω) with error bars, and convergence checks |
 | `bathforge.correlations` | Correlations between the fluctuations of different sites |
+| `bathforge.disorder` | Slow disorder that J(ω) leaves out |
 | `bathforge.models` | Fit analytic terms and compute discrete modes |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
 | `bathforge.export` | Read and write results, and convert fits to QuTiP |

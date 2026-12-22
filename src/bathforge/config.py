@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import tomllib
+import typing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,10 @@ class AnalysisConfig:
             check of convergence. None by default.
         strides: Frame spacings to repeat the analysis with, as multiples of
             ``timestep``. None by default.
+        snapshots: Energy-gap files with widely spaced frames of long trajectories,
+            to estimate the slow disorder that J leaves out. They need the same sites,
+            units and method as ``files``. See `bathforge.disorder`.
+        snapshot_spacing: Time between the frames of ``snapshots`` in fs.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
@@ -55,12 +60,20 @@ class AnalysisConfig:
     max_missing: float = Settings.max_missing
     fractions: tuple[float, ...] = ()
     strides: tuple[int, ...] = ()
+    snapshots: tuple[Path, ...] = ()
+    snapshot_spacing: float | None = None
     drude: int = 0
     brownian: int = 0
     modes: int = 0
 
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
+        if not self.files:
+            msg = "files must hold at least one file name"
+            raise ValueError(msg)
+        if bool(self.snapshots) != (self.snapshot_spacing is not None):
+            msg = "snapshots and snapshot_spacing must be given together"
+            raise ValueError(msg)
         if any(not 0.0 < fraction < 1.0 for fraction in self.fractions):
             msg = "fractions must lie between 0 and 1"
             raise ValueError(msg)
@@ -90,86 +103,24 @@ class AnalysisConfig:
         )
 
 
-_TYPES: dict[str, type | tuple[type, ...]] = {
-    "files": list,
-    "fractions": list,
-    "strides": list,
-    "timestep": (int, float),
-    "temperature": (int, float),
-    "output": str,
-    "unit": str,
-    "time_column": str,
-    "time_unit": str,
-    "discard": (int, float),
-    "max_lag": (int, float),
-    "window": str,
-    "correction": str,
-    "highest_mode": (int, float),
-    "max_missing": (int, float),
-    "drude": int,
-    "brownian": int,
-    "modes": int,
-}
-_ENTRIES: dict[str, type | tuple[type, ...]] = {
-    "files": str,
-    "fractions": (int, float),
-    "strides": int,
-}
+_TABLES = {"analysis": AnalysisConfig}
 
 
 def load_config(path: str | Path) -> AnalysisConfig:
-    """Read and check a configuration file.
+    """Read and check the ``[analysis]`` table of a configuration file.
 
     Relative paths in the file are taken from the directory that contains it.
 
     Raises:
         ValueError: If a setting is missing, unknown or of the wrong type.
     """
-    path = Path(path)
-    try:
-        document = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as error:
-        msg = f"{path} is not valid TOML: {error}"
-        raise ValueError(msg) from error
-    unknown = set(document) - {"analysis"}
-    table = document.get("analysis")
-    if unknown or not isinstance(table, dict):
-        msg = f"{path} must have one table, [analysis]"
-        raise ValueError(msg)
-    fields = dataclasses.fields(AnalysisConfig)
-    required = {f.name for f in fields if f.default is dataclasses.MISSING}
-    if missing := required - set(table):
-        msg = f"{path} is missing: {', '.join(sorted(missing))}"
-        raise ValueError(msg)
-    for key, value in table.items():
-        if key not in _TYPES:
-            msg = f"{path} has an unknown setting: {key}"
-            raise ValueError(msg)
-        if not isinstance(value, _TYPES[key]) or isinstance(value, bool):
-            msg = f"{path} has the wrong type of value for {key}: {value!r}"
-            raise ValueError(msg)
-        if isinstance(value, list) and not all(
-            isinstance(entry, _ENTRIES[key]) and not isinstance(entry, bool)
-            for entry in value
-        ):
-            msg = f"{path} has the wrong type of entry in {key}: {value!r}"
-            raise ValueError(msg)
-    if not table["files"]:
-        msg = f"{path} needs a list of file names in files"
-        raise ValueError(msg)
-    values: dict[str, Any] = {
-        key: tuple(value) if isinstance(value, list) else value
-        for key, value in table.items()
-    }
-    base = path.parent.resolve()
-    values["files"] = tuple(base / name for name in table["files"])
-    values["output"] = base / table["output"]
-    return AnalysisConfig(**values)
+    return _load(Path(path), AnalysisConfig)
 
 
 def dump_config(config: AnalysisConfig) -> str:
     """Return a TOML file that reproduces ``config``, with absolute paths."""
-    lines = ["[analysis]"]
+    [table] = [name for name, kind in _TABLES.items() if isinstance(config, kind)]
+    lines = [f"[{table}]"]
     for item in dataclasses.fields(config):
         value = getattr(config, item.name)
         if value is None:
@@ -177,9 +128,73 @@ def dump_config(config: AnalysisConfig) -> str:
         if isinstance(value, Path):
             value = str(value)
         elif isinstance(value, tuple):
-            value = [
-                str(entry) if isinstance(entry, Path) else entry for entry in value
-            ]
+            value = [str(e) if isinstance(e, Path) else e for e in value]
         # Strings, numbers and lists of them look the same in JSON and TOML.
         lines.append(f"{item.name} = {json.dumps(value, ensure_ascii=False)}")
     return "\n".join(lines) + "\n"
+
+
+def _load[Config](path: Path, kind: type[Config]) -> Config:
+    """Read one table of a configuration file, and check the others as well."""
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        msg = f"{path} is not valid TOML: {error}"
+        raise ValueError(msg) from error
+    if unknown := [name for name in document if name not in _TABLES]:
+        msg = f"{path} has an unknown table or setting: {', '.join(unknown)}"
+        raise ValueError(msg)
+    configs = {
+        name: _read_table(path, name, table, _TABLES[name])
+        for name, table in document.items()
+    }
+    for config in configs.values():
+        if isinstance(config, kind):
+            return config
+    [needed] = [name for name, other in _TABLES.items() if other is kind]
+    msg = f"{path} has no [{needed}] table"
+    raise ValueError(msg)
+
+
+def _read_table(path: Path, name: str, table: object, kind: type) -> object:
+    """Turn a table into a configuration object of the given kind."""
+    if not isinstance(table, dict):
+        msg = f"{path} must have a table [{name}], not a setting"
+        raise ValueError(msg)
+    hints = typing.get_type_hints(kind)
+    fields = dataclasses.fields(kind)
+    required = {f.name for f in fields if f.default is dataclasses.MISSING}
+    if missing := required - set(table):
+        msg = f"{path} is missing: {', '.join(sorted(missing))}"
+        raise ValueError(msg)
+    values = {}
+    for key, value in table.items():
+        if key not in hints:
+            msg = f"{path} has an unknown setting: {key}"
+            raise ValueError(msg)
+        if not _matches(value, hints[key]):
+            msg = f"{path} has the wrong type of value for {key}: {value!r}"
+            raise ValueError(msg)
+        values[key] = _convert(value, hints[key], path.parent.resolve())
+    return kind(**values)
+
+
+def _matches(value: object, hint: Any) -> bool:
+    """Return whether a TOML value fits the type of a setting."""
+    parts = typing.get_args(hint)
+    if typing.get_origin(hint) is tuple:
+        return isinstance(value, list) and all(_matches(v, parts[0]) for v in value)
+    if parts:
+        return any(_matches(value, part) for part in parts)
+    if isinstance(value, bool):
+        return hint is bool
+    accepted: Any = {float: (int, float), Path: str}.get(hint, hint)
+    return isinstance(value, accepted)
+
+
+def _convert(value: Any, hint: Any, base: Path) -> Any:
+    """Turn lists into tuples, and file names into paths that start at ``base``."""
+    parts = typing.get_args(hint)
+    if isinstance(value, list):
+        return tuple(_convert(entry, parts[0], base) for entry in value)
+    return base / value if Path in (hint, *parts) else value
