@@ -277,7 +277,7 @@ def test_warnings_are_saved_with_every_affected_site(
     assert capsys.readouterr().err == f"bathforge: warning: A, B: {message}\n"
     with pytest.warns(ResultWarning) as shown:
         run_analysis(load_config(config), overwrite=True)
-    assert [str(w.message) for w in shown] == [f"A: {message}", f"B: {message}"]
+    assert [str(w.message) for w in shown] == [f"A, B: {message}"]
 
 
 def test_fit_and_modes_are_optional(config: Path) -> None:

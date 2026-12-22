@@ -30,7 +30,7 @@ python -m pip install gpu4pyscf-cuda12x
 
 ## Use
 
-Only the analysis stage exists so far. It turns excitation energies along
+The simulation stages do not exist yet. The analysis stage turns excitation energies along
 trajectories into spectral densities J(ω). Each input file is one trajectory, with
 a row per frame and a column per site. Describe the run in a TOML file:
 
@@ -88,6 +88,28 @@ above 10% for the largest fraction or the smallest stride.
 The saved J(ω) is smoothed by a window, which can be changed with `window`. Fits
 use the correlation function before smoothing, so fitted peaks can look narrower
 than the saved J(ω).
+
+### Spectra
+
+A `[spectra]` table in the same file turns the results into absorption and fluorescence
+spectra with `bathforge spectra bath.toml`:
+
+```toml
+[spectra]
+baths = "results"
+output = "spectra"
+broadening = 50.0    # cm⁻¹
+hamiltonian = "hamiltonian.json"  # optional, for coupled sites
+samples = 1000       # optional, samples of the static disorder
+seed = 1
+```
+
+Each site gets its own spectrum. For coupled sites, write the Hamiltonian from Python
+with `bathforge.hamiltonian`. Disorder uses the widths that the analysis found from
+`snapshots`, or those given as `disorder = [80.0, 90.0]`. The saved lineshapes leave out
+the frequency prefactors of absorption and emission.
+
+### Python
 
 The same steps are available from Python, with energies in cm⁻¹, times in fs and
 temperatures in K:

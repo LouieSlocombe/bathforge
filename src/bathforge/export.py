@@ -10,6 +10,7 @@ import numpy as np
 
 from .models import DrudeLorentz, Fit, Modes, Term, UnderdampedBrownian
 from .series import FloatArray
+from .spectra import Spectrum
 from .spectral import SpectralDensity
 from .units import HBAR, thermal_energy
 
@@ -27,6 +28,11 @@ CONVENTION = (
     "[coth(beta hbar w/2) cos(w t) - i sin(w t)] dw"
 )
 _COLUMNS = "energy,J,J_error"
+_LINESHAPE = (
+    "lineshapes without frequency prefactors: absorption cross-sections need a further "
+    "factor of the photon energy, and emission rates a factor of its cube"
+)
+_LINES = ("absorption", "fluorescence", "absorption_error", "fluorescence_error")
 
 
 @dataclass(frozen=True, eq=False)
@@ -116,6 +122,48 @@ def read_bath(stem: str | Path) -> Bath:
         modes,
         text["metadata"],
     )
+
+
+def write_spectrum(
+    spectrum: Spectrum, stem: str | Path, metadata: Mapping[str, Any]
+) -> tuple[Path, Path]:
+    """Write a spectrum to ``stem.csv`` and its description to ``stem.json``.
+
+    Args:
+        spectrum: The spectrum. Error columns are written if it has errors.
+        stem: Path of the files without their suffix.
+        metadata: Where the spectrum came from. It must be possible to store as JSON.
+
+    Returns:
+        The paths of the two files.
+    """
+    lines = {name: getattr(spectrum, name) for name in _LINES}
+    lines = {name: line for name, line in lines.items() if line is not None}
+    description = {
+        "units": {"energy": "cm^-1", "lineshape": "D^2/cm^-1"},
+        "quantity": _LINESHAPE,
+        "metadata": dict(metadata),
+    }
+    csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
+    np.savetxt(
+        csv,
+        np.column_stack([spectrum.energy, *lines.values()]),
+        fmt="%.17g",
+        delimiter=",",
+        header=",".join(["energy", *lines]),
+        comments="",
+    )
+    text.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
+    return csv, text
+
+
+def read_spectrum(stem: str | Path) -> tuple[Spectrum, dict[str, Any]]:
+    """Read a spectrum and its metadata, as written by `write_spectrum`."""
+    with Path(f"{stem}.csv").open(encoding="utf-8") as file:
+        names = file.readline().strip().split(",")
+        columns = np.loadtxt(file, delimiter=",", unpack=True)
+    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    return Spectrum(**dict(zip(names, columns, strict=True))), text["metadata"]
 
 
 def qutip_environments(

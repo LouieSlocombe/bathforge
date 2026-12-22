@@ -2,14 +2,12 @@
 
 import argparse
 import sys
-import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from . import __version__
-from .config import load_config
-from .export import Bath
-from .provenance import ResultWarning
-from .stages import run_analysis
+from .config import load_config, load_spectra_config
+from .provenance import recorded_warnings
+from .stages import run_analysis, run_spectra
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,18 +19,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     stages = parser.add_subparsers(dest="stage", title="stages")
-    analyse = stages.add_parser(
-        "analyse",
-        help="turn energy gaps into spectral densities",
-        description="Turn energy gaps along trajectories into spectral densities, "
-        "using the [analysis] table of a TOML file.",
-    )
-    analyse.add_argument("config", help="TOML configuration file")
-    analyse.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="replace results already in the output directory",
-    )
+    for name, (_, text, description) in _STAGES.items():
+        stage = stages.add_parser(name, help=text, description=description)
+        stage.add_argument("config", help="TOML configuration file")
+        stage.add_argument(
+            "--overwrite",
+            action="store_true",
+            help="replace results already in the output directory",
+        )
     return parser
 
 
@@ -43,15 +37,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.stage is None:
         parser.print_help()
         return 0
+    run, *_ = _STAGES[arguments.stage]
     try:
-        config = load_config(arguments.config)
-        with warnings.catch_warnings():
-            # The messages are saved with the results and printed below.
-            warnings.simplefilter("ignore", ResultWarning)
-            baths = run_analysis(config, overwrite=arguments.overwrite)
+        with recorded_warnings() as messages:
+            run(arguments.config, arguments.overwrite)
     except (OSError, ValueError) as error:
         print(f"bathforge: error: {error}", file=sys.stderr)
         return 1
+    for message in messages:
+        print(f"bathforge: warning: {message}", file=sys.stderr)
+    return 0
+
+
+def _analyse(path: str, overwrite: bool) -> None:
+    """Run the analysis stage and print a summary."""
+    config = load_config(path)
+    baths = run_analysis(config, overwrite=overwrite)
     print("site  reorganisation energy (cm^-1)")
     for name, bath in baths.items():
         lam = bath.density.reorganisation_energy
@@ -76,18 +77,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"J differs by {point['difference']:.0%}"
             )
     print(f"Results are in {config.output}")
-    _print_warnings(baths)
-    return 0
 
 
-def _print_warnings(baths: Mapping[str, Bath]) -> None:
-    """Print each saved warning once, with the sites it concerns."""
-    sites: dict[str, list[str]] = {}
-    for name, bath in baths.items():
-        for message in bath.metadata["warnings"]:
-            sites.setdefault(message, []).append(name)
-    for message, names in sites.items():
-        print(f"bathforge: warning: {', '.join(names)}: {message}", file=sys.stderr)
+def _spectra(path: str, overwrite: bool) -> None:
+    """Run the spectra stage and print the peak positions."""
+    config = load_spectra_config(path)
+    print("spectrum  absorption and fluorescence peaks (cm^-1)")
+    for name, result in run_spectra(config, overwrite=overwrite).items():
+        peaks = [
+            result.energy[line.argmax()]
+            for line in (result.absorption, result.fluorescence)
+        ]
+        print(f"{name}  {peaks[0]:.0f}  {peaks[1]:.0f}")
+    print(f"Results are in {config.output}")
+
+
+_STAGES = {
+    "analyse": (
+        _analyse,
+        "turn energy gaps into spectral densities",
+        "Turn energy gaps into spectral densities, using the [analysis] table.",
+    ),
+    "spectra": (
+        _spectra,
+        "compute spectra from spectral densities",
+        "Turn spectral densities into spectra, using the [spectra] table.",
+    ),
+}
 
 
 if __name__ == "__main__":

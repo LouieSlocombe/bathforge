@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis import Settings
+from .spectra import DisorderSampling, TimeGrid
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,61 @@ class AnalysisConfig:
         )
 
 
-_TABLES = {"analysis": AnalysisConfig}
+@dataclass(frozen=True)
+class SpectraConfig:
+    """The ``[spectra]`` table of a configuration file.
+
+    Attributes:
+        baths: Directory with the results of the analysis stage.
+        output: Directory for the spectra.
+        hamiltonian: Hamiltonian of the coupled sites, as written by
+            `bathforge.hamiltonian.write_hamiltonian`. Without it, only the spectra of
+            single sites are computed.
+        step: Time step in fs; see `bathforge.spectra.TimeGrid`.
+        length: Total time in fs.
+        broadening: Gaussian broadening of every line in cm^-1.
+        samples: Number of samples of the static disorder for the coupled spectrum. By
+            default there is no disorder.
+        disorder: Standard deviation of each site energy in cm^-1. By default, the
+            widths that the analysis saved, which need its ``snapshots`` setting.
+        seed: Seed of the random numbers.
+    """
+
+    baths: Path
+    output: Path
+    hamiltonian: Path | None = None
+    step: float = TimeGrid.step
+    length: float = TimeGrid.length
+    broadening: float = TimeGrid.broadening
+    samples: int = 0
+    disorder: tuple[float, ...] = ()
+    seed: int = 0
+
+    def __post_init__(self) -> None:
+        """Reject combinations that cannot work before any work is done."""
+        if not 0.0 < self.step < self.length or self.broadening < 0.0:
+            msg = "step must lie between 0 and length, and broadening be 0 or more"
+            raise ValueError(msg)
+        if self.samples and self.hamiltonian is None:
+            msg = "samples need a hamiltonian; use broadening for single sites"
+            raise ValueError(msg)
+        if self.disorder and not self.samples:
+            msg = "disorder is sampled; set samples as well"
+            raise ValueError(msg)
+        if self.samples:
+            DisorderSampling(self.disorder, self.samples, self.seed)
+
+    @property
+    def grid(self) -> TimeGrid:
+        """The times used for the spectra."""
+        return TimeGrid(self.step, self.length, self.broadening)
+
+
+StageConfig = AnalysisConfig | SpectraConfig
+_TABLES: dict[str, type[StageConfig]] = {
+    "analysis": AnalysisConfig,
+    "spectra": SpectraConfig,
+}
 
 
 def load_config(path: str | Path) -> AnalysisConfig:
@@ -117,7 +172,12 @@ def load_config(path: str | Path) -> AnalysisConfig:
     return _load(Path(path), AnalysisConfig)
 
 
-def dump_config(config: AnalysisConfig) -> str:
+def load_spectra_config(path: str | Path) -> SpectraConfig:
+    """Read and check the ``[spectra]`` table; see `load_config`."""
+    return _load(Path(path), SpectraConfig)
+
+
+def dump_config(config: StageConfig) -> str:
     """Return a TOML file that reproduces ``config``, with absolute paths."""
     [table] = [name for name, kind in _TABLES.items() if isinstance(config, kind)]
     lines = [f"[{table}]"]

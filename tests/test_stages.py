@@ -1,0 +1,169 @@
+"""Tests for the spectra stage, which reads the results of the analysis."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from bathforge.__main__ import main
+from bathforge.config import load_config, load_spectra_config
+from bathforge.export import Bath, read_spectrum, write_bath
+from bathforge.hamiltonian import build_hamiltonian, write_hamiltonian
+from bathforge.stages import read_baths, run_analysis
+from bathforge.units import BOLTZMANN
+
+ENERGIES = (12600.0, 12400.0)
+DIPOLES = {"P": [6.0, 0.0, 0.0], "A": [6.0, 0.0, 0.0]}
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    """Analyse two overdamped sites and return the configuration of both stages."""
+    rng = np.random.default_rng(61)
+    size = np.sqrt(2.0 * 40.0 * BOLTZMANN * 300.0)
+    noise = rng.normal(size=(8000, 2)) * np.sqrt(1.0 - 0.95**2)
+    for frame in range(1, len(noise)):
+        noise[frame] += 0.95 * noise[frame - 1]
+    # The names are not in alphabetical order, to test that the order is kept.
+    gaps = size * noise + ENERGIES
+    np.savetxt(tmp_path / "gaps.csv", gaps, header="P A", comments="")
+    long = rng.normal(ENERGIES, np.hypot(size, 80.0), size=(2000, 2))
+    np.savetxt(tmp_path / "long.csv", long, header="P A", comments="")
+    path = tmp_path / "bath.toml"
+    path.write_text(
+        '[analysis]\nfiles = ["gaps.csv"]\ntimestep = 5.0\ntemperature = 300.0\n'
+        'unit = "cm-1"\noutput = "results"\nmax_lag = 1000.0\n'
+        'snapshots = ["long.csv"]\nsnapshot_spacing = 1e5\n'
+        '[spectra]\nbaths = "results"\noutput = "spectra"\nstep = 2.0\n'
+    )
+    run_analysis(load_config(path))
+    return path
+
+
+def add_hamiltonian(config: Path, extra: str = "") -> None:
+    """Couple the two sites and add the Hamiltonian to the configuration."""
+    baths = read_baths(config.parent / "results")
+    hamiltonian = build_hamiltonian(baths, {("A", "P"): -150.0}, DIPOLES)
+    write_hamiltonian(hamiltonian, config.parent / "hamiltonian.json")
+    config.write_text(config.read_text() + 'hamiltonian = "hamiltonian.json"\n' + extra)
+
+
+def test_saved_baths_become_saved_spectra(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["spectra", str(config)]) == 0
+    output = config.parent / "spectra"
+    assert "P  12" in capsys.readouterr().out
+    assert not (output / "coupled.csv").exists()
+    for site, energy in zip("PA", ENERGIES, strict=True):
+        result, metadata = read_spectrum(output / site)
+        assert metadata["vertical"] == pytest.approx(energy, abs=20.0)
+        mean = np.trapezoid(result.energy * result.absorption, result.energy)
+        assert mean == pytest.approx(metadata["vertical"], abs=2.0)
+        assert metadata["settings"] == {
+            "step": 2.0,
+            "length": 2000.0,
+            "broadening": 0.0,
+        }
+        assert len(metadata["inputs"]) == 4
+        assert metadata["warnings"] == []
+        assert "commit" in metadata["code"]
+    assert "frequency prefactors" in (output / "A.json").read_text()
+    record = load_spectra_config(output / "config.toml")
+    assert record == load_spectra_config(config)
+
+    assert main(["spectra", str(config)]) == 1
+    assert "already holds results" in capsys.readouterr().err
+    assert main(["spectra", str(output / "config.toml"), "--overwrite"]) == 0
+
+
+def test_coupled_spectra_need_no_copied_numbers(config: Path) -> None:
+    add_hamiltonian(config)
+    assert main(["spectra", str(config)]) == 0
+    result, metadata = read_spectrum(config.parent / "spectra" / "coupled")
+    area = np.trapezoid(result.absorption, result.energy)
+    assert area == pytest.approx(72.0, rel=1e-6)
+    # Parallel dipoles and a negative coupling make the lower exciton bright.
+    assert result.energy[result.absorption.argmax()] < min(ENERGIES)
+    assert metadata["disorder"] is None
+    assert metadata["hamiltonian"][0][1] == -150.0
+    assert str(config.parent / "hamiltonian.json") in metadata["inputs"]
+
+
+def test_saved_or_given_disorder_is_sampled(config: Path) -> None:
+    add_hamiltonian(config, "samples = 50\nseed = 5\nlength = 1000.0\n")
+    assert main(["spectra", str(config)]) == 0
+    stem = config.parent / "spectra" / "coupled"
+    saved, metadata = read_spectrum(stem)
+    # One trajectory of 40 ps gives widths of 80 +/- 9 cm^-1.
+    assert metadata["disorder"]["widths"] == pytest.approx([80.0, 80.0], abs=27.0)
+    assert (metadata["disorder"]["samples"], metadata["disorder"]["seed"]) == (50, 5)
+    assert saved.absorption_error is not None
+    assert saved.absorption_error.max() > 0.0
+
+    config.write_text(config.read_text() + "disorder = [0.0, 0.0]\n")
+    assert main(["spectra", str(config), "--overwrite"]) == 0
+    still, _ = read_spectrum(stem)
+    assert still.absorption_error == pytest.approx(0.0, abs=1e-7)
+    assert still.absorption.max() > saved.absorption.max()
+
+
+def test_warnings_reach_the_spectra(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = config.read_text()
+    config.write_text(
+        text.replace("snapshot_spacing", "highest_mode = 4000\nsnapshot_spacing")
+    )
+    assert main(["analyse", str(config), "--overwrite"]) == 0
+    capsys.readouterr()
+    config.write_text(config.read_text() + "length = 60.0\n")
+    assert main(["spectra", str(config)]) == 0
+    shown = capsys.readouterr().err
+    assert shown.count("of the lineshape is left after 60 fs") >= 1
+    _, metadata = read_spectrum(config.parent / "spectra" / "A")
+    assert "left after 60 fs" in metadata["warnings"][0]
+    assert "resolve modes up to" in metadata["bath_warnings"]["A"][0]
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("samples = 5\n", "samples need a hamiltonian"),
+        ('hamiltonian = "h.json"\ndisorder = [1.0, 1.0]\n', "set samples as well"),
+        ('hamiltonian = "h.json"\nsamples = 1\n', "at least 2 samples"),
+        ("length = 1.0\n", "step must lie between 0 and length"),
+        ('hamiltonian = "h.json"\n', "h.json"),
+    ],
+)
+def test_mistakes_are_explained(
+    config: Path, capsys: pytest.CaptureFixture[str], extra: str, message: str
+) -> None:
+    config.write_text(config.read_text() + extra)
+    assert main(["spectra", str(config)]) == 1
+    assert message in capsys.readouterr().err
+    assert not (config.parent / "spectra").exists()
+
+
+def test_unsuitable_baths_are_explained(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_hamiltonian(config, "samples = 5\n")
+    results = config.parent / "results"
+    baths = read_baths(results)
+
+    def fails(changed: Bath, site: str = "A") -> str:
+        write_bath(changed, results / site)
+        assert main(["spectra", str(config)]) == 1
+        return capsys.readouterr().err
+
+    bare = replace(baths["A"], metadata={**baths["A"].metadata, "disorder": None})
+    assert "no disorder was saved for A" in fails(bare)
+    assert "different temperatures: [77.0, 300.0]" in fails(
+        replace(baths["A"], temperature=77.0)
+    )
+    (results / "manifest.txt").write_text("P.csv\ncoupled.csv\n")
+    assert "cannot be called coupled" in fails(baths["A"], "coupled")
+    (results / "manifest.txt").unlink()
+    assert "no results of the analysis stage" in fails(baths["A"])
