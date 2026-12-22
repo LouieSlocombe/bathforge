@@ -20,7 +20,8 @@ QUTIP_TIME_UNIT = HBAR
 """Length in fs of one time unit in a QuTiP calculation with energies in cm^-1."""
 
 CONVENTION = (
-    "J(w) = (beta w/pi) int_0^inf C_cl(t) cos(w t) dt; lambda = int_0^inf J(w)/w dw"
+    "lambda = int_0^inf J(w)/w dw; C(t) = hbar int_0^inf J(w) "
+    "[coth(beta hbar w/2) cos(w t) - i sin(w t)] dw"
 )
 _COLUMNS = "energy,J,J_error"
 

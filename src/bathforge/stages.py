@@ -11,7 +11,7 @@ from .config import AnalysisConfig, dump_config
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
 from .series import GapSeries, read_gaps
-from .spectral import autocorrelation
+from .spectral import autocorrelation, lag_count
 
 _SAFE_NAME = re.compile(r"\w[\w.+-]*")
 
@@ -76,5 +76,15 @@ def _analyse_site(
         result.reorganisation_error,
         fitted,
         modes,
-        {**metadata, "mean_gap": series.mean, "blocks": result.blocks},
+        {
+            **metadata,
+            "settings": {
+                "correction": config.correction,
+                "window": config.window,
+                "max_lag": lag_count(series, config.max_lag) * series.timestep,
+                "timestep": series.timestep,
+            },
+            "mean_gap": series.mean,
+            "blocks": result.blocks,
+        },
     )

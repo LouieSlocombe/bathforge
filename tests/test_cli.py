@@ -60,6 +60,12 @@ def test_analysis_runs_from_a_file(
     assert bath.modes.energy.size == 4
     assert set(bath.metadata["versions"]) == {"python", "bathforge", "numpy", "scipy"}
     assert len(bath.metadata["inputs"]) == 2
+    assert bath.metadata["settings"] == {
+        "correction": "harmonic",
+        "window": "gaussian",
+        "max_lag": 1500.0,
+        "timestep": 5,
+    }
 
 
 def test_a_run_can_be_repeated_from_its_own_record(config: Path) -> None:
@@ -88,12 +94,24 @@ def test_fit_and_modes_are_optional(config: Path) -> None:
     assert main(["analyse", str(config)]) == 0
     data = json.loads((config.parent / "results" / "A.json").read_text())
     assert (data["fit"], data["modes"]) == (None, None)
+    assert data["metadata"]["settings"]["max_lag"] == 3000.0
+
+
+def test_the_quantum_correction_is_recorded(config: Path) -> None:
+    text = config.read_text().replace("brownian = 1\nmodes = 4\n", "")
+    config.write_text(text + 'correction = "standard"\n')
+    assert main(["analyse", str(config)]) == 0
+    bath = read_bath(config.parent / "results" / "B")
+    assert bath.metadata["settings"]["correction"] == "standard"
+    assert bath.density.reorganisation_energy < 11.0
 
 
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
         ("timestep = 5\n", "", "missing: timestep"),
+        ('unit = "cm-1"\n', "", "missing: unit"),
+        ("modes = 4", 'correction = "standard"', "need correction = 'harmonic'"),
         ("timestep = 5", "timestep = '5'", "wrong type of value for timestep"),
         ("timestep = 5", "timestep = true", "wrong type of value for timestep"),
         ("modes = 4", "mode = 4", "unknown setting: mode"),

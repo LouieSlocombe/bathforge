@@ -16,10 +16,11 @@ class AnalysisConfig:
 
     Attributes:
         files: Energy-gap files, one per trajectory. See `bathforge.series.read_gaps`.
+        unit: Energy unit used in the files. It has no default, because a wrong guess
+            would go unnoticed.
         timestep: Time between frames in fs.
         temperature: Temperature of the simulation in K.
         output: Directory for the results.
-        unit: Energy unit used in the files.
         max_lag: Longest lag of C(t) in fs; by default a tenth of the shortest
             trajectory.
         window: Damping of C(t): ``none``, ``gaussian`` or ``hann``.
@@ -32,10 +33,10 @@ class AnalysisConfig:
     """
 
     files: tuple[Path, ...]
+    unit: str
     timestep: float
     temperature: float
     output: Path
-    unit: str = "eV"
     max_lag: float | None = None
     window: str = "gaussian"
     correction: str = "harmonic"
@@ -51,6 +52,9 @@ class AnalysisConfig:
             raise ValueError(msg)
         if self.modes and not self.drude + self.brownian:
             msg = "modes are computed from a fit; set drude or brownian as well"
+            raise ValueError(msg)
+        if self.correction != "harmonic" and self.drude + self.brownian:
+            msg = "fits describe a harmonic bath and need correction = 'harmonic'"
             raise ValueError(msg)
 
     @property
