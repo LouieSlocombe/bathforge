@@ -5,7 +5,15 @@ import math
 import numpy as np
 import pytest
 
-from bathforge.analysis import SamplingWarning, Settings, analyse, convergence, estimate
+from bathforge.analysis import (
+    DriftWarning,
+    SamplingWarning,
+    Settings,
+    analyse,
+    convergence,
+    drift,
+    estimate,
+)
 from bathforge.series import FloatArray, GapSeries
 from bathforge.spectral import lagged_products
 from bathforge.units import BOLTZMANN
@@ -28,6 +36,8 @@ def drude_gaps(
     return tuple(math.sqrt(2.0 * LAMBDA * THERMAL) * noise.T)
 
 
+# A few of the 300 trajectories give a drift warning by chance.
+@pytest.mark.filterwarnings("ignore::bathforge.analysis.DriftWarning")
 def test_errors_match_the_spread_of_independent_trajectories() -> None:
     settings = Settings(temperature=300.0, max_lag=1000.0)
     gaps = drude_gaps(np.random.default_rng(7), frames=6000, replicas=300)
@@ -89,6 +99,47 @@ def test_convergence_improves_with_more_data() -> None:
     assert points[0].difference > points[2].difference > 0.0
     assert points[4].difference > points[3].difference
     assert points[3].difference < 0.1
+
+
+def test_discarding_the_start_removes_a_drift() -> None:
+    settings = Settings(300.0)
+    [gap] = drude_gaps(np.random.default_rng(2), frames=6000)
+    offset = 3000.0 * np.exp(-np.arange(6000) * TIMESTEP / 1500.0)
+    clean = estimate(GapSeries((gap,), TIMESTEP), settings)
+    drifting = GapSeries((gap + offset,), TIMESTEP)
+    with pytest.warns(DriftWarning, match="Discard the start"):
+        wrong = analyse(drifting, settings)
+    assert wrong.reorganisation_energy > 300.0
+
+    kept = drifting.without_start(12000.0)
+    assert kept.shortest == 3600
+    result = estimate(kept, settings)
+    difference = abs(
+        result.density.reorganisation_energy - clean.density.reorganisation_energy
+    )
+    assert difference < result.reorganisation_error
+
+
+def test_drift_is_rare_without_an_offset() -> None:
+    rng = np.random.default_rng(17)
+    gaps = drude_gaps(rng, frames=4000, replicas=400)
+    chances = np.array([drift(GapSeries((g,), TIMESTEP)).probability for g in gaps])
+    assert np.mean(chances < 0.5) == pytest.approx(0.5, abs=0.1)
+    assert np.mean(chances < 1e-3) < 0.01
+    # Trajectories that drift in opposite directions must not cancel.
+    offset = 600.0 * np.exp(-np.arange(4000) * TIMESTEP / 1500.0)
+    both = drift(GapSeries((gaps[0] + offset, gaps[1] - offset), TIMESTEP))
+    assert both.probability < 1e-3
+    assert both.size > 3.0 * both.expected
+    assert drift(GapSeries((np.ones(50),), TIMESTEP)).probability == 1.0
+
+
+@pytest.mark.parametrize("time", [-1.0, math.nan, 46.0])
+def test_impossible_discards_are_rejected(time: float) -> None:
+    series = GapSeries((np.arange(10.0), np.arange(20.0)), TIMESTEP)
+    assert series.without_start(38.0).shortest == 2
+    with pytest.raises(ValueError, match="discard"):
+        series.without_start(time)
 
 
 def test_coarse_frames_give_a_warning() -> None:

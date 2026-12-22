@@ -88,6 +88,8 @@ def _analyse_site(
     series: GapSeries, config: AnalysisConfig, metadata: dict[str, Any]
 ) -> Bath:
     """Compute the bath of one site, with a fit and modes if asked for."""
+    frames = series.shortest
+    series = series.without_start(config.discard)
     result = estimate(series, config.settings)
     fitted = modes = None
     if config.drude + config.brownian:
@@ -109,6 +111,7 @@ def _analyse_site(
                 "window": config.window,
                 "max_lag": lag_count(series, config.max_lag) * series.timestep,
                 "timestep": series.timestep,
+                "discard": (frames - series.shortest) * series.timestep,
             },
             "mean_gap": series.mean,
             "blocks": result.blocks,

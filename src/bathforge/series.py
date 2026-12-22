@@ -75,6 +75,18 @@ class GapSeries:
         kept = tuple(r[: round(fraction * r.size)] for r in self.replicas)
         return GapSeries(kept, self.timestep)
 
+    def without_start(self, time: float) -> GapSeries:
+        """Return every trajectory without its first ``time`` fs."""
+        if not (math.isfinite(time) and time >= 0.0):
+            msg = f"the time to discard must be zero or more, got {time}"
+            raise ValueError(msg)
+        frames = math.ceil(time / self.timestep)
+        if frames > self.shortest - _MIN_FRAMES:
+            longest = (self.shortest - _MIN_FRAMES) * self.timestep
+            msg = f"at most {longest:g} fs of the shortest trajectory can be discarded"
+            raise ValueError(msg)
+        return GapSeries(tuple(r[frames:] for r in self.replicas), self.timestep)
+
     def thinned(self, stride: int) -> GapSeries:
         """Return every ``stride``-th frame of every trajectory."""
         if stride < 1:

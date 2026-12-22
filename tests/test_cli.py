@@ -70,6 +70,7 @@ def test_analysis_runs_from_a_file(
         "window": "gaussian",
         "max_lag": 1500.0,
         "timestep": 5,
+        "discard": 0,
     }
 
 
@@ -136,6 +137,13 @@ def test_a_time_column_does_not_change_the_results(config: Path) -> None:
         path.write_text("\n".join([f"time {names}", *lines]))
     assert main(["analyse", str(config), "--overwrite"]) == 0
     assert {p.name: p.read_bytes() for p in output.glob("*.csv")} == before
+
+
+def test_the_discarded_time_is_recorded(config: Path) -> None:
+    config.write_text(config.read_text() + "discard = 4998.0\n")
+    assert main(["analyse", str(config)]) == 0
+    bath = read_bath(config.parent / "results" / "A")
+    assert bath.metadata["settings"]["discard"] == 5000.0
 
 
 def test_warnings_are_saved_with_every_affected_site(

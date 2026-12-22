@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.stats import f as f_distribution
 
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
@@ -22,10 +23,15 @@ from .units import nyquist_energy
 
 _MIN_BLOCKS = 4
 _MAX_BLOCKS_PER_TRAJECTORY = 20
+_DRIFT_PROBABILITY = 1e-3
 
 
 class SamplingWarning(ResultWarning):
     """The frames are too far apart to resolve the fastest vibration."""
+
+
+class DriftWarning(ResultWarning):
+    """The mean energy gap changes along the trajectories."""
 
 
 @dataclass(frozen=True)
@@ -85,11 +91,29 @@ class ConvergencePoint:
     difference: float
 
 
+@dataclass(frozen=True)
+class Drift:
+    """How far the start of the trajectories lies from their end.
+
+    Attributes:
+        size: Difference between the mean gap of the first tenth and the last half
+            of a trajectory, in cm^-1. It is the root mean square over trajectories.
+        expected: Size in cm^-1 that chance alone would give.
+        probability: Chance of a difference this large without any drift.
+    """
+
+    size: float
+    expected: float
+    probability: float
+
+
 def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
     """Compute the spectral density of one site.
 
     Warns:
         SamplingWarning: If the frames are too far apart for ``highest_mode``.
+        DriftWarning: If the mean gap changes along the trajectories by more than
+            chance allows. About 1 in 200 sites without a drift also gives it.
     """
     limit = nyquist_energy(series.timestep)
     if limit < settings.highest_mode:
@@ -98,7 +122,55 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
             f"cm^-1, below the highest mode of {settings.highest_mode:.0f} cm^-1"
         )
         warnings.warn(msg, SamplingWarning, stacklevel=2)
+    change = drift(series, settings.max_lag)
+    if change.probability < _DRIFT_PROBABILITY:
+        msg = (
+            "the mean gap of the first tenth of the trajectories differs from that of "
+            f"the last half by {change.size:.0f} cm^-1, where chance gives "
+            f"{change.expected:.0f} cm^-1. Discard the start, or use longer "
+            "trajectories if the gap has slow fluctuations"
+        )
+        warnings.warn(msg, DriftWarning, stacklevel=2)
     return _transform(autocorrelation(series, settings.max_lag), settings)
+
+
+def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
+    """Compare the mean gap at the start and at the end of the trajectories.
+
+    This is Geweke's test of the first tenth against the last half. The error of each
+    mean comes from the autocorrelation function of the last half, so that the drift
+    itself does not hide the difference.
+
+    Args:
+        series: Energy gaps of one site.
+        max_lag: Longest lag of the autocorrelation function in fs; by default a
+            tenth of the shortest trajectory.
+    """
+    lags = min(lag_count(series, max_lag), series.shortest // 2 - 1)
+    # The weights keep the sum over lags from becoming negative.
+    weights = 2.0 * (1.0 - np.arange(lags + 1) / (lags + 1))
+    weights[0] = 1.0
+    total, frames = 0.0, 0
+    differences, shares = [], []
+    for replica in series.replicas:
+        first, last = replica[: -(-replica.size // 10)], replica[replica.size // 2 :]
+        fluctuation = last - last.mean()
+        total += float(weights @ lagged_products(fluctuation, 0, last.size, lags))
+        frames += last.size
+        differences.append(first.mean() - last.mean())
+        shares.append(1.0 / first.size + 1.0 / last.size)
+    # The variance of the mean of n frames is this noise divided by n.
+    noise = total / frames
+    if noise <= 0.0:
+        return Drift(0.0, 0.0, 1.0)
+    squares, count = np.square(differences), len(differences)
+    ratio = float(np.mean(squares / shares)) / noise
+    freedom = 1.5 * frames / max(lags, 1)
+    return Drift(
+        float(np.sqrt(squares.mean())),
+        float(np.sqrt(noise * np.mean(shares))),
+        float(f_distribution.sf(ratio, count, freedom)),
+    )
 
 
 def estimate(series: GapSeries, settings: Settings) -> Estimate:

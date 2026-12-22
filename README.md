@@ -39,6 +39,7 @@ a row per frame and a column per site. Describe the run in a TOML file:
 files = ["run1.csv", "run2.csv"]
 unit = "eV"
 timestep = 5.0       # fs between frames
+discard = 0.0        # fs to skip at the start of each trajectory
 temperature = 300.0  # K
 max_lag = 2000.0     # fs, longest lag of the correlation function
 drude = 1            # overdamped terms to fit
