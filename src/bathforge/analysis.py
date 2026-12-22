@@ -380,9 +380,14 @@ def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:
     products, pairs = [], []
     for replica in series.replicas:
         x, valid = fluctuation(replica)
-        count = min(max(replica.size // (2 * lags), 1), _MAX_BLOCKS_PER_TRAJECTORY)
-        edges = np.linspace(0, replica.size, count + 1).round().astype(int)
-        for start, stop in itertools.pairwise(edges):
+        for start, stop in itertools.pairwise(block_edges(x.size, lags)):
             products.append(lagged_products(x, start, stop, lags))
             pairs.append(lagged_products(valid, start, stop, lags).round())
     return np.array(products), np.array(pairs)
+
+
+def block_edges(frames: int, lags: int) -> list[int]:
+    """Split a trajectory into blocks at least twice as long as the longest lag."""
+    count = min(max(frames // (2 * lags), 1), _MAX_BLOCKS_PER_TRAJECTORY)
+    edges: list[int] = np.linspace(0, frames, count + 1).round().astype(int).tolist()
+    return edges

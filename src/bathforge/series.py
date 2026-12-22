@@ -1,5 +1,6 @@
 """Energy-gap time series and how to read them from files."""
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -31,10 +32,13 @@ class GapSeries:
         replicas: One array of excitation energies in cm^-1 per trajectory. The
             trajectories may have different lengths.
         timestep: Time between frames in fs, the same for every trajectory.
+        trajectories: Name of the trajectory behind each replica, if known. Sites with
+            the same names share their frames, so their fluctuations can be compared.
     """
 
     replicas: tuple[FloatArray, ...]
     timestep: float
+    trajectories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject series that cannot give a meaningful correlation function."""
@@ -43,6 +47,9 @@ class GapSeries:
             raise ValueError(msg)
         if not self.replicas:
             msg = "at least one trajectory is needed"
+            raise ValueError(msg)
+        if self.trajectories and len(self.trajectories) != len(self.replicas):
+            msg = "each trajectory needs one name"
             raise ValueError(msg)
         for index, replica in enumerate(self.replicas):
             if replica.ndim != 1 or np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
@@ -54,12 +61,16 @@ class GapSeries:
 
     @classmethod
     def from_arrays(
-        cls, replicas: Sequence[object], timestep: float, unit: str = "cm-1"
+        cls,
+        replicas: Sequence[object],
+        timestep: float,
+        unit: str = "cm-1",
+        trajectories: Sequence[str] = (),
     ) -> GapSeries:
         """Build a series from array-likes with energies in ``unit``."""
         factor = energy_factor(unit)
         arrays = tuple(np.asarray(r, dtype=np.float64) * factor for r in replicas)
-        return cls(arrays, timestep)
+        return cls(arrays, timestep, tuple(trajectories))
 
     @property
     def mean(self) -> float:
@@ -87,7 +98,7 @@ class GapSeries:
             msg = f"fraction must be above 0 and at most 1, got {fraction}"
             raise ValueError(msg)
         kept = tuple(r[: round(fraction * r.size)] for r in self.replicas)
-        return GapSeries(kept, self.timestep)
+        return dataclasses.replace(self, replicas=kept)
 
     def without_start(self, time: float) -> GapSeries:
         """Return every trajectory without its first ``time`` fs."""
@@ -99,7 +110,8 @@ class GapSeries:
             longest = (self.shortest - _MIN_FRAMES) * self.timestep
             msg = f"at most {longest:g} fs of the shortest trajectory can be discarded"
             raise ValueError(msg)
-        return GapSeries(tuple(r[frames:] for r in self.replicas), self.timestep)
+        kept = tuple(r[frames:] for r in self.replicas)
+        return dataclasses.replace(self, replicas=kept)
 
     def thinned(self, stride: int) -> GapSeries:
         """Return every ``stride``-th frame of every trajectory."""
@@ -107,7 +119,7 @@ class GapSeries:
             msg = f"stride must be at least 1, got {stride}"
             raise ValueError(msg)
         kept = tuple(r[::stride] for r in self.replicas)
-        return GapSeries(kept, self.timestep * stride)
+        return dataclasses.replace(self, replicas=kept, timestep=self.timestep * stride)
 
 
 def read_gaps(
@@ -152,7 +164,9 @@ def read_gaps(
             msg = f"{path} has sites {other}, but {paths[0]} has {names}"
             raise ValueError(msg)
     return {
-        name: GapSeries.from_arrays([data[:, i] for _, data in tables], timestep, unit)
+        name: GapSeries.from_arrays(
+            [data[:, i] for _, data in tables], timestep, unit, [str(p) for p in paths]
+        )
         for i, name in enumerate(names)
     }
 

@@ -164,13 +164,16 @@ def lag_count(series: GapSeries, max_lag: float | None) -> int:
     return lags
 
 
-def lagged_products(x: FloatArray, start: int, stop: int, lags: int) -> FloatArray:
-    """Return the sum of x(t) x(t + lag) for each lag from 0 to ``lags``.
+def lagged_products(
+    x: FloatArray, start: int, stop: int, lags: int, y: FloatArray | None = None
+) -> FloatArray:
+    """Return the sum of x(t) y(t + lag) for each lag from 0 to ``lags``.
 
-    The sum runs over ``start <= t < stop`` with ``t + lag`` inside ``x``, so the
-    results for adjacent ranges add up to the result for the whole.
+    The sum runs over ``start <= t < stop`` with ``t + lag`` inside ``y``, so the
+    results for adjacent ranges add up to the result for the whole. By default, ``y``
+    is ``x``.
     """
-    head, tail = x[start:stop], x[start : stop + lags]
+    head, tail = x[start:stop], (x if y is None else y)[start : stop + lags]
     size = 2 ** int(np.ceil(np.log2(head.size + tail.size)))
     product = np.conj(np.fft.rfft(head, size)) * np.fft.rfft(tail, size)
     products: FloatArray = np.fft.irfft(product, size)[: lags + 1]

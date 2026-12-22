@@ -71,6 +71,11 @@ Each fitted parameter has a standard error. A warning is given when the fit miss
 by more than 10% of C(0), or λ by more than 10%. `bathforge.analysis.compare_fits`
 helps to choose the number of terms, by testing each choice on data left out of the fit.
 
+The columns of a file must come from the same trajectory. With two or more sites,
+`correlations.json` holds the correlation coefficients between their fluctuations. A
+warning is given when a correlation is too large to be chance, because spectra and HEOM
+calculations with a separate bath for each site would ignore it.
+
 The convergence checks report the integral of |J − J_part|/ω relative to λ, and warn
 above 10% for the largest fraction or the smallest stride.
 
@@ -85,6 +90,7 @@ temperatures in K:
 | --- | --- |
 | `bathforge.series` | Read energy gaps |
 | `bathforge.analysis` | J(ω) with error bars, and convergence checks |
+| `bathforge.correlations` | Correlations between the fluctuations of different sites |
 | `bathforge.models` | Fit analytic terms and compute discrete modes |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
 | `bathforge.export` | Read and write results, and convert fits to QuTiP |

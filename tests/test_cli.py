@@ -50,6 +50,7 @@ def test_analysis_runs_from_a_file(
         "B.csv",
         "B.json",
         "config.toml",
+        "correlations.json",
         "manifest.txt",
     ]
     bath = read_bath(output / "B")
@@ -122,6 +123,7 @@ def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
         "C.csv",
         "C.json",
         "config.toml",
+        "correlations.json",
         "manifest.txt",
         "notes.csv",
     ]
@@ -160,6 +162,33 @@ def test_convergence_checks_are_saved(
     assert 0.0 < points[1]["difference"] < 0.1
     assert "100% of each trajectory, frames every 10 fs: 30." in capsys.readouterr().out
     assert load_config(output / "config.toml") == load_config(config)
+
+
+def test_correlated_sites_are_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        a, b = np.loadtxt(path, skiprows=1).T
+        np.savetxt(path, np.transpose([a, b, a + b]), header="A B C", comments="")
+    assert main(["analyse", str(config)]) == 0
+    output = config.parent / "results"
+    saved = json.loads((output / "correlations.json").read_text())
+    assert saved["sites"] == ["A", "B", "C"]
+    # A has twice the variance of B.
+    assert saved["coefficients"][0][2] == pytest.approx(np.sqrt(2.0 / 3.0), abs=0.02)
+    assert abs(saved["coefficients"][0][1]) < 4.0 * saved["errors"][0][1]
+    found = [w for w in capsys.readouterr().err.splitlines() if "correlated" in w]
+    assert [w.split(": ")[2] for w in found] == ["A, C", "B, C"]
+    assert any("A and C" in w for w in read_bath(output / "C").metadata["warnings"])
+
+
+def test_one_site_needs_no_correlations(config: Path) -> None:
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        np.savetxt(path, np.loadtxt(path, skiprows=1)[:, 0])
+    assert main(["analyse", str(config)]) == 0
+    assert not (config.parent / "results" / "correlations.json").exists()
 
 
 def test_a_poor_fit_is_reported(
@@ -272,4 +301,9 @@ def test_site_names_cannot_leave_the_output_directory(
         path.write_text(path.read_text().replace("A B", "../A B"))
     assert main(["analyse", str(config)]) == 1
     assert "file names" in capsys.readouterr().err
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        path.write_text(path.read_text().replace("../A B", "correlations B"))
+    assert main(["analyse", str(config)]) == 1
+    assert "cannot be called correlations" in capsys.readouterr().err
     assert not (config.parent / "results").exists()

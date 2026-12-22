@@ -1,5 +1,7 @@
 """The stages of a bathforge run, as called by the command line."""
 
+import json
+import math
 import re
 import warnings
 from collections.abc import Sequence
@@ -9,6 +11,7 @@ from typing import Any
 
 from .analysis import convergence, estimate, fit_errors
 from .config import AnalysisConfig, dump_config
+from .correlations import SiteCorrelations, correlate_sites
 from .export import Bath, write_bath
 from .models import discretise, evaluate, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
@@ -17,6 +20,7 @@ from .spectral import autocorrelation, lag_count
 
 _SAFE_NAME = re.compile(r"\w[\w.+-]*")
 _MANIFEST = "manifest.txt"
+_CORRELATIONS = "correlations"
 
 
 def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str, Bath]:
@@ -24,9 +28,10 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
 
     The output directory gets ``<site>.csv`` and ``<site>.json`` for each site, and
     ``config.toml``, which repeats the run. Each JSON file records the software
-    versions, the git commit of bathforge and a checksum of every input file.
-    ``manifest.txt`` lists the site files, so that a later run with ``overwrite`` can
-    remove those it does not replace.
+    versions, the git commit of bathforge and a checksum of every input file. With two
+    or more sites, ``correlations.json`` holds the correlation coefficients between
+    their fluctuations. ``manifest.txt`` lists the result files, so that a later run
+    with ``overwrite`` can remove those it does not replace.
 
     Args:
         config: What to analyse and how.
@@ -50,19 +55,32 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     if bad := [name for name in sites if not _SAFE_NAME.fullmatch(name)]:
         msg = f"site names must also work as file names, got {', '.join(bad)}"
         raise ValueError(msg)
+    if _CORRELATIONS in sites:
+        msg = f"a site cannot be called {_CORRELATIONS}, the name of another file"
+        raise ValueError(msg)
     record = config.output / "config.toml"
     if record.exists() and not overwrite:
         msg = f"{config.output} already holds results; choose another output directory"
         raise FileExistsError(msg)
     metadata = provenance(config.files)
+    sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
+    names = [f"{name}{end}" for name in sites for end in (".csv", ".json")]
+    shared = None
+    if len(sites) > 1:
+        with recorded_warnings():
+            shared = correlate_sites(sites, config.max_lag)
+        names.append(f"{_CORRELATIONS}.json")
     for name, series in sites.items():
         with recorded_warnings() as messages:
             bath = _analyse_site(series, config, metadata)
+        if shared is not None:
+            found = shared.significant().items()
+            messages += [message for pair, message in found if name in pair]
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
-    _start_output(
-        config.output, [f"{name}{end}" for name in baths for end in (".csv", ".json")]
-    )
+    _start_output(config.output, names)
+    if shared is not None:
+        _write_correlations(shared, config.output / f"{_CORRELATIONS}.json", metadata)
     for name, bath in baths.items():
         write_bath(bath, config.output / name)
     record.write_text(dump_config(config), encoding="utf-8")
@@ -84,12 +102,25 @@ def _start_output(directory: Path, names: Sequence[str]) -> None:
     manifest.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
 
 
+def _write_correlations(
+    shared: SiteCorrelations, path: Path, metadata: dict[str, Any]
+) -> None:
+    """Save the correlation coefficients between sites."""
+    description = {
+        "quantity": "equal-time correlation coefficient of the energy gaps",
+        "sites": shared.sites,
+        "coefficients": shared.coefficients.tolist(),
+        "errors": shared.errors.tolist(),
+        "blocks": shared.blocks,
+        "metadata": metadata,
+    }
+    path.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
+
+
 def _analyse_site(
     series: GapSeries, config: AnalysisConfig, metadata: dict[str, Any]
 ) -> Bath:
     """Compute the bath of one site, with a fit and modes if asked for."""
-    frames = series.shortest
-    series = series.without_start(config.discard)
     result = estimate(series, config.settings)
     points = []
     if config.fractions or config.strides:
@@ -115,7 +146,8 @@ def _analyse_site(
                 "window": config.window,
                 "max_lag": lag_count(series, config.max_lag) * series.timestep,
                 "timestep": series.timestep,
-                "discard": (frames - series.shortest) * series.timestep,
+                "discard": math.ceil(config.discard / series.timestep)
+                * series.timestep,
             },
             "frames": series.frames,
             "missing_frames": series.missing,
