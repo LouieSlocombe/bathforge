@@ -29,10 +29,9 @@ uv run pytest
 uv build
 ```
 
-CI checks linting, types, and branch coverage. It tests Python 3.14 with the
-locked and lowest supported direct dependencies, tests free-threaded Python
-with the locked dependencies, and installs both the wheel and the source
-distribution to exercise the CLI.
+CI checks linting, types, and branch coverage (at least 80%). It tests Python
+3.14 with the locked and lowest supported direct dependencies, and installs both
+the wheel and the source distribution to exercise the CLI.
 
 ## License
 

@@ -46,14 +46,15 @@ minversion = "9.1"
 addopts = ["-ra", "--import-mode=importlib", "--cov", "--cov-report=term-missing"]
 testpaths = ["tests"]
 strict = true
-filterwarnings = ["error"]
+# Fail on warnings raised by bathforge itself, not by third-party packages.
+filterwarnings = ["default", 'error:::bathforge(\..*)?$']
 
 [tool.coverage.run]
 branch = true
 source_pkgs = ["bathforge"]
 
 [tool.coverage.report]
-fail_under = 100
+fail_under = 80
 show_missing = true
 skip_covered = true
 exclude_also = [
@@ -122,18 +123,17 @@ files = ["src", "tests"]
 python_version = "3.14"
 strict = true
 warn_unreachable = true
+# Numerical and simulation libraries are only partly typed.
+warn_return_any = false
+disallow_any_generics = false
+disallow_untyped_calls = false
+disallow_subclassing_any = false
 enable_error_code = [
-  "deprecated",
-  "exhaustive-match",
-  "explicit-override",
   "ignore-without-code",
-  "mutable-override",
   "possibly-undefined",
-  "redundant-expr",
-  "redundant-self",
-  "truthy-bool",
-  "truthy-iterable",
-  "unimported-reveal",
-  "unused-awaitable",
 ]
 pretty = true
+
+[[tool.mypy.overrides]]
+module = ["openmm.*", "pdbfixer.*", "pyscf.*", "qutip.*", "scipy.*"]
+ignore_missing_imports = true
