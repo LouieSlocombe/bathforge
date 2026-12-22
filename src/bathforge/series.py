@@ -63,6 +63,22 @@ class GapSeries:
         """Number of frames in the shortest trajectory."""
         return min(replica.size for replica in self.replicas)
 
+    def truncated(self, fraction: float) -> GapSeries:
+        """Return the first ``fraction`` of every trajectory."""
+        if not 0.0 < fraction <= 1.0:
+            msg = f"fraction must be above 0 and at most 1, got {fraction}"
+            raise ValueError(msg)
+        kept = tuple(r[: round(fraction * r.size)] for r in self.replicas)
+        return GapSeries(kept, self.timestep)
+
+    def thinned(self, stride: int) -> GapSeries:
+        """Return every ``stride``-th frame of every trajectory."""
+        if stride < 1:
+            msg = f"stride must be at least 1, got {stride}"
+            raise ValueError(msg)
+        kept = tuple(r[::stride] for r in self.replicas)
+        return GapSeries(kept, self.timestep * stride)
+
 
 def read_gaps(
     paths: Sequence[str | Path], timestep: float, unit: str = "cm-1"

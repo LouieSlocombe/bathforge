@@ -124,6 +124,18 @@ def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlat
         max_lag: Longest lag in fs. The default is a tenth of the shortest
             trajectory, because long lags average over few independent pairs.
     """
+    lags = lag_count(series, max_lag)
+    products = np.zeros(lags + 1)
+    pairs = np.zeros(lags + 1)
+    for replica in series.replicas:
+        fluctuation = replica - replica.mean()
+        products += lagged_products(fluctuation, 0, replica.size, lags)
+        pairs += replica.size - np.arange(lags + 1)
+    return Correlation(products / pairs, series.timestep)
+
+
+def lag_count(series: GapSeries, max_lag: float | None) -> int:
+    """Convert the longest lag in fs to a number of frames, or choose a default."""
     if max_lag is None:
         lags = max(series.shortest // 10, 1)
     else:
@@ -132,19 +144,19 @@ def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlat
         longest = (series.shortest - 1) * series.timestep
         msg = f"max_lag must be between {series.timestep} and {longest} fs"
         raise ValueError(msg)
-    products = np.zeros(lags + 1)
-    pairs = np.zeros(lags + 1)
-    for replica in series.replicas:
-        products += lagged_products(replica - replica.mean(), lags)
-        pairs += replica.size - np.arange(lags + 1)
-    return Correlation(products / pairs, series.timestep)
+    return lags
 
 
-def lagged_products(fluctuation: FloatArray, lags: int) -> FloatArray:
-    """Return the sum of x(t) x(t + lag) over t for each lag from 0 to ``lags``."""
-    size = 2 ** int(np.ceil(np.log2(fluctuation.size + lags)))
-    power = np.abs(np.fft.rfft(fluctuation, size)) ** 2
-    products: FloatArray = np.fft.irfft(power, size)[: lags + 1]
+def lagged_products(x: FloatArray, start: int, stop: int, lags: int) -> FloatArray:
+    """Return the sum of x(t) x(t + lag) for each lag from 0 to ``lags``.
+
+    The sum runs over ``start <= t < stop`` with ``t + lag`` inside ``x``, so the
+    results for adjacent ranges add up to the result for the whole.
+    """
+    head, tail = x[start:stop], x[start : stop + lags]
+    size = 2 ** int(np.ceil(np.log2(head.size + tail.size)))
+    product = np.conj(np.fft.rfft(head, size)) * np.fft.rfft(tail, size)
+    products: FloatArray = np.fft.irfft(product, size)[: lags + 1]
     return products
 
 
