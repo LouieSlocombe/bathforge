@@ -12,7 +12,9 @@ from bathforge.export import (
     Bath,
     qutip_environments,
     read_bath,
+    read_spectrum,
     write_bath,
+    write_spectrum,
 )
 from bathforge.models import (
     DrudeLorentz,
@@ -24,6 +26,7 @@ from bathforge.models import (
     fit,
 )
 from bathforge.series import FloatArray
+from bathforge.spectra import Spectrum
 from bathforge.spectral import quantum_correlation
 
 GRID = np.arange(0.0, 3000.0, 2.0)
@@ -136,3 +139,53 @@ def test_other_conventions_are_not_read(tmp_path: Path) -> None:
     path.write_text(json.dumps(text))
     with pytest.raises(ValueError, match="unknown convention"):
         read_bath(tmp_path / "bath")
+
+
+@pytest.mark.parametrize(
+    ("csv", "problem"),
+    [
+        ("energy,J,J_error\n", "no data rows"),
+        ("energy,J,J_error\n0,0\n1,2\n", "3 column names but 2 columns"),
+        ("energy,J,J_error\n0,0,nan\n1,2\n", "invalid rows"),
+        ("J,energy,J_error\n0,0,nan\n1,2,nan\n", "energy, J, J_error"),
+    ],
+)
+def test_wrong_bath_columns_are_explained(
+    tmp_path: Path, csv: str, problem: str
+) -> None:
+    (tmp_path / "bath.csv").write_text(csv)
+    with pytest.raises(ValueError, match=rf"bath\.csv.*{problem}"):
+        read_bath(tmp_path / "bath")
+
+
+def test_incomplete_bath_description_names_the_missing_field(tmp_path: Path) -> None:
+    stem = tmp_path / "bath"
+    _, path = write_bath(Bath(evaluate(TERMS, GRID), 77.0), stem)
+    text = json.loads(path.read_text())
+    del text["temperature"]
+    path.write_text(json.dumps(text))
+    with pytest.raises(ValueError, match=r"bath\.json.*missing.*temperature"):
+        read_bath(stem)
+
+
+def test_one_row_spectrum_keeps_its_arrays_and_error_columns(tmp_path: Path) -> None:
+    stem = tmp_path / "BCL.371"
+    lines = Spectrum(*(np.array([v]) for v in (12000.0, 1.0, 2.0, 0.25, 0.5)))
+    csv, text = write_spectrum(lines, stem, {"site": "BCL.371"})
+    assert (csv.name, text.name) == ("BCL.371.csv", "BCL.371.json")
+    assert csv.read_text().splitlines() == [
+        "energy,absorption,fluorescence,absorption_error,fluorescence_error",
+        "12000,1,2,0.25,0.5",
+    ]
+    back, metadata = read_spectrum(stem)
+    assert metadata == {"site": "BCL.371"}
+    assert back.energy.shape == (1,)
+    assert back.fluorescence_error is not None
+    assert back.fluorescence_error.tolist() == [0.5]
+
+
+def test_a_bath_cannot_be_read_as_a_spectrum(tmp_path: Path) -> None:
+    stem = tmp_path / "bath"
+    write_bath(Bath(evaluate(TERMS, GRID), 77.0), stem)
+    with pytest.raises(ValueError, match="invalid spectrum"):
+        read_spectrum(stem)

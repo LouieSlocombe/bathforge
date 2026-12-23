@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +28,7 @@ CONVENTION = (
     "lambda = int_0^inf J(w)/w dw; C(t) = hbar int_0^inf J(w) "
     "[coth(beta hbar w/2) cos(w t) - i sin(w t)] dw"
 )
-_COLUMNS = "energy,J,J_error"
+_BATH_COLUMNS = ("energy", "J", "J_error")
 _LINESHAPE = (
     "lineshapes without frequency prefactors: absorption cross-sections need a further "
     "factor of the photon energy, and emission rates a factor of its cube"
@@ -69,7 +70,6 @@ def write_bath(bath: Bath, stem: str | Path) -> tuple[Path, Path]:
     """
     density, fit, modes = bath.density, bath.fit, bath.modes
     error = np.full_like(density.values, np.nan) if bath.error is None else bath.error
-    table = np.column_stack([density.energy, density.values, error])
     description = {
         "units": {"energy": "cm^-1", "temperature": "K"},
         "convention": CONVENTION,
@@ -87,20 +87,30 @@ def write_bath(bath: Bath, stem: str | Path) -> tuple[Path, Path]:
         },
         "metadata": dict(bath.metadata),
     }
-    # Suffixes are added by hand because a site name may itself contain a dot.
-    csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
-    np.savetxt(csv, table, fmt="%.17g", delimiter=",", header=_COLUMNS, comments="")
-    text.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
-    return csv, text
+    columns = (density.energy, density.values, error)
+    return _write_result(stem, _BATH_COLUMNS, columns, description)
 
 
 def read_bath(stem: str | Path) -> Bath:
     """Read a bath written by `write_bath`."""
-    table = np.loadtxt(f"{stem}.csv", delimiter=",", skiprows=1)
-    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
-    if text["convention"] != CONVENTION:
-        msg = f"{stem}.json uses an unknown convention: {text['convention']}"
+    names, columns = _read_columns(Path(f"{stem}.csv"))
+    if names != _BATH_COLUMNS:
+        msg = f"{stem}.csv needs the bath columns {', '.join(_BATH_COLUMNS)}"
         raise ValueError(msg)
+    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    try:
+        if text["convention"] != CONVENTION:
+            msg = f"{stem}.json uses an unknown convention: {text['convention']}"
+            raise ValueError(msg)
+        return _restore_bath(columns, text)
+    except (KeyError, TypeError) as error:
+        msg = f"{stem}.json has missing or invalid bath data: {error}"
+        raise ValueError(msg) from error
+
+
+def _restore_bath(columns: FloatArray, text: dict[str, Any]) -> Bath:
+    """Rebuild a bath from its numeric columns and JSON description."""
+    energy, values, error = columns
     fit, modes = text["fit"], text["modes"]
     if fit is not None:
         fit = Fit(
@@ -114,9 +124,9 @@ def read_bath(stem: str | Path) -> Bath:
     if modes is not None:
         modes = Modes(np.array(modes["energy"]), np.array(modes["reorganisation"]))
     return Bath(
-        SpectralDensity(table[:, 0], table[:, 1], text["slope"]),
+        SpectralDensity(energy, values, text["slope"]),
         text["temperature"],
-        None if np.isnan(table[:, 2]).all() else table[:, 2],
+        None if np.isnan(error).all() else error,
         text["reorganisation_error"],
         fit,
         modes,
@@ -137,33 +147,65 @@ def write_spectrum(
     Returns:
         The paths of the two files.
     """
-    lines = {name: getattr(spectrum, name) for name in _LINES}
-    lines = {name: line for name, line in lines.items() if line is not None}
+    lines = {
+        name: line for name in _LINES if (line := getattr(spectrum, name)) is not None
+    }
     description = {
         "units": {"energy": "cm^-1", "lineshape": "D^2/cm^-1"},
         "quantity": _LINESHAPE,
         "metadata": dict(metadata),
     }
-    csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
-    np.savetxt(
-        csv,
-        np.column_stack([spectrum.energy, *lines.values()]),
-        fmt="%.17g",
-        delimiter=",",
-        header=",".join(["energy", *lines]),
-        comments="",
+    return _write_result(
+        stem, ("energy", *lines), (spectrum.energy, *lines.values()), description
     )
-    text.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
-    return csv, text
 
 
 def read_spectrum(stem: str | Path) -> tuple[Spectrum, dict[str, Any]]:
     """Read a spectrum and its metadata, as written by `write_spectrum`."""
-    with Path(f"{stem}.csv").open(encoding="utf-8") as file:
-        names = file.readline().strip().split(",")
-        columns = np.loadtxt(file, delimiter=",", unpack=True)
+    names, columns = _read_columns(Path(f"{stem}.csv"))
     text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
-    return Spectrum(**dict(zip(names, columns, strict=True))), text["metadata"]
+    try:
+        return Spectrum(**dict(zip(names, columns, strict=True))), text["metadata"]
+    except (KeyError, TypeError) as error:
+        msg = f"{stem} has missing or invalid spectrum data: {error}"
+        raise ValueError(msg) from error
+
+
+def _write_result(
+    stem: str | Path,
+    names: Sequence[str],
+    columns: Sequence[FloatArray],
+    description: Mapping[str, Any],
+) -> tuple[Path, Path]:
+    """Write numeric columns and their JSON description without losing dots in names."""
+    csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
+    table = np.column_stack(columns)
+    record = json.dumps(description, indent=2) + "\n"
+    np.savetxt(
+        csv, table, fmt="%.17g", delimiter=",", header=",".join(names), comments=""
+    )
+    text.write_text(record, encoding="utf-8")
+    return csv, text
+
+
+def _read_columns(path: Path) -> tuple[tuple[str, ...], FloatArray]:
+    """Return the column names and one array per column, even for a single row."""
+    with path.open(encoding="utf-8") as file:
+        names = tuple(file.readline().strip().split(","))
+        first = next((line for line in file if line.strip()), None)
+        if first is None:
+            msg = f"{path} has no data rows"
+            raise ValueError(msg)
+        rows = chain([first], file)
+        try:
+            columns = np.loadtxt(rows, delimiter=",", unpack=True, ndmin=2)
+        except ValueError as error:
+            msg = f"{path} has invalid rows: {error}"
+            raise ValueError(msg) from error
+    if len(names) != len(columns):
+        msg = f"{path} has {len(names)} column names but {len(columns)} columns"
+        raise ValueError(msg)
+    return names, columns
 
 
 def qutip_environments(
