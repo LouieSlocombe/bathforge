@@ -120,9 +120,15 @@ def _spectra(path: str, overwrite: bool) -> None:
 def _dynamics(path: str, overwrite: bool) -> None:
     """Run or resume the classical dynamics stage."""
     from .config import load_dynamics_config
-    from .dynamics import run_dynamics
 
     config = load_dynamics_config(path)
+    try:
+        from .dynamics import run_dynamics
+    except ModuleNotFoundError as error:
+        if error.name != "openmm":
+            raise
+        msg = "dynamics needs OpenMM. Use Conda with build_tools/environment.yml"
+        raise ValueError(msg) from error
     files = run_dynamics(config, overwrite=overwrite)
     print(f"{len(files)} trajectory files are in {config.output}")
 

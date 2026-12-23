@@ -5,8 +5,17 @@ spectral densities and quantum bath models from QM/MM molecular dynamics.
 
 ## Installation
 
-bathforge needs programs that are on conda-forge but not on PyPI, so it is
-installed with Conda from a clone of this repository:
+Use Python 3.14 or later. For analysis and spectra, run these commands from the
+repository root in a virtual environment.
+
+```sh
+python -m pip install .
+bathforge --help
+```
+
+For simulations, QuTiP exports or development, the Conda environment includes
+OpenMM, DFTB+, the force field parameters and the other dependencies used by the
+test suite.
 
 ```sh
 conda env create -f build_tools/environment.yml
@@ -15,14 +24,15 @@ python -m pip install --group dev -e .
 bathforge --help
 ```
 
-To update an existing environment after `build_tools/environment.yml` changes:
+Update an existing environment when [environment.yml](build_tools/environment.yml)
+changes.
 
 ```sh
 conda env update -f build_tools/environment.yml --prune
 ```
 
-Machines with an NVIDIA GPU also need GPU4PySCF, which is not on conda-forge.
-Choose the package that matches your CUDA version:
+For PySCF calculations on an NVIDIA GPU, choose the GPU4PySCF package that
+matches your CUDA version. This example targets CUDA 12.
 
 ```sh
 python -m pip install gpu4pyscf-cuda12x
@@ -30,11 +40,31 @@ python -m pip install gpu4pyscf-cuda12x
 
 ## Use
 
+The commands share a TOML file. Paths in it are relative to the file's directory.
+Each command checks all tables and runs the requested stage. Use a separate
+output directory for each stage.
+
+| Command | Table | Inputs |
+| --- | --- | --- |
+| `bathforge analyse bath.toml` | `[analysis]` | Energy gaps along one or more trajectories |
+| `bathforge spectra bath.toml` | `[spectra]` | A completed analysis directory |
+| `bathforge dynamics bath.toml` | `[dynamics]` | An OpenMM system and its starting structure |
+
+Each finished run writes `config.toml` with the settings and `manifest.txt` with
+the result filenames. Keep both files with the results. For example, to repeat
+an analysis and replace its previous results, run
+
+```sh
+bathforge analyse results/config.toml --overwrite
+```
+
 ### Analysis
 
-The analysis stage turns excitation energies along
-trajectories into spectral densities J(ω). Each input file is one trajectory, with
-a row per frame and a column per site. Describe the run in a TOML file:
+The analysis stage turns excitation energies into spectral densities J(ω).
+Each text or NumPy (`.npy`) file holds one trajectory, with a row per frame and
+a column per site. Text files accept commas or whitespace between columns, an
+optional row of site names and `#` comments. For example, save the following
+settings in `bath.toml` alongside two trajectories sampled every 5 fs.
 
 ```toml
 [analysis]
@@ -59,16 +89,16 @@ bathforge analyse bath.toml
 A column called `time` is checked against `timestep` and left out. Set `time_column`
 if it has another name, and `time_unit` if the times are not in fs.
 
-Files that end in `.h5` hold their own unit, times and site names, so they need neither
-`unit` nor `timestep`. Several HDF5 files can hold the parts of one trajectory. A gap
+Files ending in `.h5` or `.hdf5` hold their unit, times and site names, so you can omit
+`unit` and `timestep`. Several HDF5 files can hold the parts of one trajectory. A gap
 between the parts is an error, but a missing first or last part only makes the
 trajectory shorter. `bathforge.frames` writes these files and describes the layout. The
 planned stages for excitation energies and couplings will use it too.
 
 Write `nan` for a frame whose energy is missing, and do not delete the row, which
 would shift every later frame in time. Up to 5% of the frames of a site may be missing
-(`max_missing`). Failed calculations may not be random: if they favour distorted
-geometries, the result is biased.
+(`max_missing`). If calculations fail more often for distorted geometries, the
+result is biased.
 
 For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
 it holds the reorganisation energy, fit, modes, software versions, git commit of
@@ -99,23 +129,24 @@ than the saved J(ω).
 
 ### Spectra
 
-A `[spectra]` table in the same file turns the results into absorption and fluorescence
-spectra with `bathforge spectra bath.toml`:
+Add a `[spectra]` table to the same file and run `bathforge spectra bath.toml`
+to compute absorption and fluorescence spectra for each site.
 
 ```toml
 [spectra]
 baths = "results"
 output = "spectra"
 broadening = 50.0    # cm⁻¹
-hamiltonian = "hamiltonian.json"  # optional, for coupled sites
-samples = 1000       # optional, samples of the static disorder
-seed = 1
+# For coupled sites, supply a Hamiltonian.
+# hamiltonian = "hamiltonian.json"
+# To sample static disorder, also supply widths or use the analysis snapshots.
+# samples = 1000
+# disorder = [80.0, 90.0]  # cm⁻¹, one width per site in input order
+# seed = 1
 ```
 
-Each site gets its own spectrum. For coupled sites, write the Hamiltonian from Python
-with `bathforge.hamiltonian`. Disorder uses the widths that the analysis found from
-`snapshots`, or those given as `disorder = [80.0, 90.0]`. The saved lineshapes leave out
-the frequency prefactors of absorption and emission.
+Write a coupled system's Hamiltonian from Python with `bathforge.hamiltonian`.
+The saved lineshapes leave out the frequency prefactors of absorption and emission.
 
 ### Classical dynamics
 
@@ -135,16 +166,29 @@ checkpoint_every = 1e6
 starts = 16                 # starting structures for QM/MM, spread over the run
 ```
 
-If a run is interrupted, the same command continues it from the last checkpoint. Frames
-are saved without wrapping molecules into the periodic box.
+After an interruption, rerun the same command with the same inputs, settings,
+OpenMM version and hardware type to continue from the last checkpoint. Using
+`--overwrite` discards the checkpoints and starts over. Frames are saved without
+wrapping molecules into the periodic box.
 
 ### Python
 
-The same steps are available from Python, with energies in cm⁻¹, times in fs and
-temperatures in K:
+The Python API uses energies in cm⁻¹, times in fs and temperatures in K unless
+a module specifies other units. To run the analysis from Python, use
+
+```python
+from bathforge.config import load_config
+from bathforge.stages import run_analysis
+
+baths = run_analysis(load_config("bath.toml"))
+for site, bath in baths.items():
+    print(site, bath.density.reorganisation_energy)
+```
 
 | Module | Purpose |
 | --- | --- |
+| `bathforge.config` | Read, validate and save stage settings |
+| `bathforge.stages` | Run analysis or spectra and read saved baths |
 | `bathforge.series` | Read energy gaps |
 | `bathforge.frames` | HDF5 files with energies, dipoles and couplings for each frame |
 | `bathforge.analysis` | J(ω) with error bars, and convergence checks |
@@ -163,15 +207,17 @@ documentation of `bathforge.spectral` gives the full convention.
 
 ## Development
 
+Use the Conda environment above for the full suite. Run the local checks with
+
 ```sh
-prek install
-prek run --all-files
+ruff check
+ruff format --check
 mypy
 pytest
 ```
 
-CI runs the same checks in the same Conda environment. Tests must cover at least
-80% of the code.
+Tests must cover at least 80% of the code, including branches. Use `prek install`
+to enable the Git hooks and `prek run --all-files` to check all tracked files.
 
 ## License
 
