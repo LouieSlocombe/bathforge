@@ -14,6 +14,7 @@ from pathlib import Path
 import openmm
 from openmm import app, unit
 
+from ._files import atomic_output, write_text
 from .config import DynamicsConfig, dump_config
 from .provenance import provenance
 from .results import check_free, finish_output, start_output
@@ -54,21 +55,25 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     done = None if overwrite else _finished_chunks(config.output)
     if done is None:
         start_output(config.output, _file_names(config))
-        _write_text(record, json.dumps({**identity, "sessions": [session]}, indent=2))
+        saved = {**identity, "sessions": [session]}
+        write_text(record, json.dumps(saved, indent=2) + "\n")
         _equilibrate(simulation, config, freedom)
         _save_checkpoint(simulation, config.output, 0)
         done = 0
     else:
         saved = json.loads(record.read_text(encoding="utf-8"))
-        if {key: saved[key] for key in identity} != identity:
+        if any(saved.get(key) != value for key, value in identity.items()):
             msg = (
                 f"{config.output} holds an unfinished run with other settings or "
                 "inputs; choose another output directory"
             )
             raise ValueError(msg)
-        saved["sessions"].append(session)
-        _write_text(record, json.dumps(saved, indent=2))
+        if done > config.chunks:
+            msg = f"checkpoint {done} is past the end of this {config.chunks}-chunk run"
+            raise ValueError(msg)
         _load_checkpoint(simulation, config.output / _CHECKPOINT.format(done))
+        saved["sessions"].append(session)
+        write_text(record, json.dumps(saved, indent=2) + "\n")
     simulation.context.setParameter(_RESTRAINT, 0.0)
     starts = start_frames(config)
     for chunk in range(done + 1, config.chunks + 1):
@@ -264,16 +269,19 @@ def _measure(state: openmm.State, time: float, freedom: int) -> list[float]:
 
 def _finished_chunks(directory: Path) -> int | None:
     """Return the number of the last checkpoint, or ``None`` if there is none."""
-    numbers = [int(path.stem[-5:]) for path in directory.glob("checkpoint-*.chk")]
+    numbers = []
+    for path in directory.glob("checkpoint-*.chk"):
+        label = path.stem.removeprefix("checkpoint-")
+        if label.isdecimal() and path.name == _CHECKPOINT.format(int(label)):
+            numbers.append(int(label))
     return max(numbers, default=None)
 
 
 def _save_checkpoint(simulation: app.Simulation, directory: Path, chunk: int) -> None:
     """Save a checkpoint, then remove the one before it."""
     path = directory / _CHECKPOINT.format(chunk)
-    partial = path.with_suffix(".partial")
-    partial.write_bytes(simulation.context.createCheckpoint())
-    partial.replace(path)
+    with atomic_output(path) as temporary:
+        temporary.write_bytes(simulation.context.createCheckpoint())
     if chunk:
         (directory / _CHECKPOINT.format(chunk - 1)).unlink(missing_ok=True)
 
@@ -288,10 +296,3 @@ def _load_checkpoint(simulation: app.Simulation, path: Path) -> None:
             "version, platform and type of hardware"
         )
         raise ValueError(msg) from error
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Replace a file in one step, so that an interruption cannot damage it."""
-    partial = path.with_suffix(".partial")
-    partial.write_text(text + "\n", encoding="utf-8")
-    partial.replace(path)

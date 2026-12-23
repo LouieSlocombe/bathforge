@@ -231,12 +231,24 @@ def test_an_unfinished_run_with_other_settings_is_kept(
 
     config.write_text(text)
     checkpoint = tmp_path / "dynamics" / "checkpoint-00000.chk"
+    # The five digits in a checkpoint name are a minimum width.
+    later = checkpoint.with_name("checkpoint-100000.chk")
+    checkpoint.rename(later)
+    assert main(["dynamics", str(config)]) == 1
+    assert "checkpoint 100000 is past the end" in capsys.readouterr().err
+    later.rename(checkpoint)
     saved = checkpoint.read_bytes()
     checkpoint.write_bytes(b"damaged" * 20)
     assert main(["dynamics", str(config)]) == 1
     assert "cannot be used here" in capsys.readouterr().err
+    saved_run = json.loads((checkpoint.parent / "run.json").read_text())
+    assert len(saved_run["sessions"]) == 1
     checkpoint.write_bytes(saved)
+    # Unrelated files must neither affect checkpoint selection nor be deleted.
+    note = checkpoint.parent / "checkpoint-backup.chk"
+    note.write_text("unrelated")
     assert main(["dynamics", str(config)]) == 0
+    assert note.read_text() == "unrelated"
     assert main(["dynamics", str(config)]) == 1
     assert "already holds results" in capsys.readouterr().err
 

@@ -8,6 +8,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from ._files import write_text
 from .config import StageConfig, dump_config
 
 MANIFEST = "manifest.txt"
@@ -25,8 +26,7 @@ def check_free(directory: Path, overwrite: bool) -> None:
 
 def finish_output(config: StageConfig) -> None:
     """Save the configuration, which marks the results as complete."""
-    text = dump_config(config)
-    (config.output / _RECORD).write_text(text, encoding="utf-8")
+    write_text(config.output / _RECORD, dump_config(config))
 
 
 def start_output(directory: Path, names: Sequence[str]) -> None:
@@ -43,4 +43,4 @@ def start_output(directory: Path, names: Sequence[str]) -> None:
             # An edited manifest must not reach files outside the directory.
             if SAFE_NAME.fullmatch(name):
                 (directory / name).unlink(missing_ok=True)
-    manifest.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
+    write_text(manifest, "".join(f"{name}\n" for name in names))

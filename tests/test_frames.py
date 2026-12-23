@@ -135,7 +135,12 @@ def test_an_interrupted_write_leaves_no_file(
     monkeypatch.setattr(json, "dumps", stop)
     with pytest.raises(KeyboardInterrupt):
         write_frames(make_data(), path)
-    assert not path.exists()
+    assert not list(tmp_path.iterdir())
+    path.write_bytes(b"previous data")
+    with pytest.raises(KeyboardInterrupt):
+        write_frames(make_data(), path)
+    assert path.read_bytes() == b"previous data"
+    assert list(tmp_path.iterdir()) == [path]
     monkeypatch.undo()
     write_frames(make_data(), path)
     assert_same(read_frames([path])[0], make_data())

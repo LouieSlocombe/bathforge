@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 import h5py
 import numpy as np
 
+from ._files import atomic_output
 from .units import energy_factor, time_factor
 
 if TYPE_CHECKING:
@@ -167,8 +168,7 @@ def write_frames(data: FrameData, path: str | Path) -> None:
     if not is_frame_file(path):
         msg = f"{path} must end in {' or '.join(_SUFFIXES)}"
         raise ValueError(msg)
-    part = path.with_name(f"{path.name}.part")
-    with h5py.File(part, "w") as file:
+    with atomic_output(path) as part, h5py.File(part, "w") as file:
         file.attrs["format"] = _FORMAT
         file.attrs["version"] = _VERSION
         file.attrs["trajectory"] = data.trajectory
@@ -181,7 +181,6 @@ def write_frames(data: FrameData, path: str | Path) -> None:
             if values is not None:
                 file[name] = np.asarray(values, dtype=np.float64)
                 file[name].attrs["unit"] = unit
-    part.replace(path)
 
 
 def read_frames(paths: Iterable[str | Path]) -> list[FrameData]:

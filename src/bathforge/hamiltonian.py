@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from ._files import write_text
 from .export import Bath
 from .series import FloatArray
 
@@ -176,8 +177,7 @@ def write_hamiltonian(hamiltonian: ExcitonHamiltonian, path: str | Path) -> None
         **arrays,
         "metadata": dict(hamiltonian.metadata),
     }
-    text = json.dumps(description, indent=2) + "\n"
-    Path(path).write_text(text, encoding="utf-8")
+    write_text(Path(path), json.dumps(description, indent=2) + "\n")
 
 
 def read_hamiltonian(path: str | Path) -> ExcitonHamiltonian:
