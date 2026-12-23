@@ -10,7 +10,6 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Any
 
 import openmm
 from openmm import app, unit
@@ -50,12 +49,13 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     # OpenMM checkpoints do not say which run they belong to, so run.json does.
     identity = {"config": dump_config(config), "inputs": session["inputs"]}
     simulation = _create_simulation(config)
+    freedom = _degrees_of_freedom(simulation.system)
     record = config.output / _RUN
     done = None if overwrite else _finished_chunks(config.output)
     if done is None:
         start_output(config.output, _file_names(config))
         _write_text(record, json.dumps({**identity, "sessions": [session]}, indent=2))
-        _equilibrate(simulation, config)
+        _equilibrate(simulation, config, freedom)
         _save_checkpoint(simulation, config.output, 0)
         done = 0
     else:
@@ -70,8 +70,9 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
         _write_text(record, json.dumps(saved, indent=2))
         _load_checkpoint(simulation, config.output / _CHECKPOINT.format(done))
     simulation.context.setParameter(_RESTRAINT, 0.0)
+    starts = start_frames(config)
     for chunk in range(done + 1, config.chunks + 1):
-        _run_chunk(simulation, config, chunk)
+        _run_chunk(simulation, config, chunk, freedom, starts)
         _save_checkpoint(simulation, config.output, chunk)
     finish_output(config)
     return [
@@ -164,12 +165,14 @@ def _create_simulation(config: DynamicsConfig) -> app.Simulation:
     return simulation
 
 
-def _equilibrate(simulation: app.Simulation, config: DynamicsConfig) -> None:
+def _equilibrate(
+    simulation: app.Simulation, config: DynamicsConfig, freedom: int
+) -> None:
     """Minimise the energy, then release the restraints in stages."""
     context = simulation.context
     context.setParameter(_RESTRAINT, max(config.restraints, default=0.0))
     # OpenMM can minimise and run on without an error when the energy is not finite.
-    _measure(simulation, 0.0)
+    _measure(context.getState(energy=True), 0.0, freedom)
     simulation.minimizeEnergy()
     context.setVelocitiesToTemperature(config.temperature, config.seed)
     path = config.output / "equilibration.csv"
@@ -180,12 +183,18 @@ def _equilibrate(simulation: app.Simulation, config: DynamicsConfig) -> None:
             context.setParameter(_RESTRAINT, strength)
             _step(simulation, config.steps_per_stage)
             time = stage * config.stage_time
-            table.writerow([strength, *_measure(simulation, time)])
+            state = context.getState(energy=True)
+            table.writerow([strength, *_measure(state, time, freedom)])
 
 
-def _run_chunk(simulation: app.Simulation, config: DynamicsConfig, chunk: int) -> None:
+def _run_chunk(
+    simulation: app.Simulation,
+    config: DynamicsConfig,
+    chunk: int,
+    freedom: int,
+    starts: dict[int, int],
+) -> None:
     """Run up to the next checkpoint and save the frames on the way."""
-    starts = start_frames(config)
     frames = config.output / f"frames-{chunk:05d}.dcd"
     log = config.output / f"log-{chunk:05d}.csv"
     before = (chunk - 1) * config.frames_per_chunk
@@ -204,11 +213,11 @@ def _run_chunk(simulation: app.Simulation, config: DynamicsConfig, chunk: int) -
             _step(simulation, steps)
             # Wrapping would put molecules, such as counterions, in another image.
             state = simulation.context.getState(
-                positions=True, enforcePeriodicBox=False
+                positions=True, energy=True, enforcePeriodicBox=False
             )
             positions, box = state.getPositions(), state.getPeriodicBoxVectors()
             trajectory.writeModel(positions, periodicBoxVectors=box)
-            table.writerow(_measure(simulation, frame * config.save_every))
+            table.writerow(_measure(state, frame * config.save_every, freedom))
             if frame in starts:
                 simulation.topology.setPeriodicBoxVectors(box)
                 path = config.output / f"start-{starts[frame]}.cif"
@@ -227,19 +236,22 @@ def _step(simulation: app.Simulation, steps: int) -> None:
         raise ValueError(msg) from error
 
 
-def _measure(simulation: app.Simulation, time: float) -> list[Any]:
-    """Return a row of the log, and stop if the simulation has become unstable."""
-    state = simulation.context.getState(energy=True)
-    energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
-    if not math.isfinite(energy):
-        msg = f"the energy is not finite after {time:g} fs; check the structure"
-        raise ValueError(msg)
-    system = simulation.system
+def _degrees_of_freedom(system: openmm.System) -> int:
+    """Count the degrees of freedom used to convert kinetic energy to temperature."""
     particles = range(system.getNumParticles())
     moving = sum(system.getParticleMass(i) > 0.0 * unit.dalton for i in particles)
     freedom = 3 * moving - system.getNumConstraints()
     if any(isinstance(f, openmm.CMMotionRemover) for f in system.getForces()):
         freedom -= 3
+    return freedom
+
+
+def _measure(state: openmm.State, time: float, freedom: int) -> list[float]:
+    """Return a row of the log, and stop if the simulation has become unstable."""
+    energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+    if not math.isfinite(energy):
+        msg = f"the energy is not finite after {time:g} fs; check the structure"
+        raise ValueError(msg)
     kinetic = state.getKineticEnergy() / unit.MOLAR_GAS_CONSTANT_R
     volume = state.getPeriodicBoxVolume()
     return [

@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import openmm
@@ -178,6 +179,34 @@ def test_starting_structures_are_spread_over_the_run(
 ) -> None:
     config = load_dynamics_config(write_config(prepared, tmp_path))
     assert start_frames(config) == {3: 1, 6: 2}
+
+
+def test_logging_reads_masses_once_and_shares_the_trajectory_state(
+    prepared: Path, tmp_path: Path
+) -> None:
+    config = load_dynamics_config(write_config(prepared, tmp_path))
+    with (
+        patch.object(
+            openmm.System,
+            "getParticleMass",
+            autospec=True,
+            side_effect=openmm.System.getParticleMass,
+        ) as mass,
+        patch.object(
+            openmm.Context,
+            "getState",
+            autospec=True,
+            side_effect=openmm.Context.getState,
+        ) as state,
+    ):
+        run_dynamics(config)
+
+    assert mass.call_count == len(coordinates(config.structure))
+    # The initial energy check and equilibration stages need no positions.
+    requests = [call.kwargs for call in state.call_args_list]
+    production = requests[1 + len(config.restraints) :]
+    assert len(production) == len(log(config.output))
+    assert all(request["positions"] and request["energy"] for request in production)
 
 
 def test_an_unfinished_run_with_other_settings_is_kept(
