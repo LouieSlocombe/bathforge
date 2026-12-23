@@ -1,12 +1,12 @@
 """Settings for each stage, read from one TOML file."""
 
-import dataclasses
 import json
+import math
+import os
 import tomllib
-import typing
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_origin
 
 from .analysis import Settings
 from .frames import is_frame_file
@@ -75,6 +75,7 @@ class AnalysisConfig:
 
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
+        _check_finite(self)
         if not self.files:
             msg = "files must hold at least one file name"
             raise ValueError(msg)
@@ -162,6 +163,7 @@ class SpectraConfig:
 
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
+        _check_finite(self)
         if not 0.0 < self.step < self.length or self.broadening < 0.0:
             msg = "step must lie between 0 and length, and broadening be 0 or more"
             raise ValueError(msg)
@@ -223,17 +225,18 @@ class DynamicsConfig:
 
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
+        _check_finite(self)
         positive = ("temperature", "duration", "save_every", "checkpoint_every")
         for name in (*positive, "timestep", "stage_time", "seed"):
-            if not getattr(self, name) > 0.0:
+            if getattr(self, name) <= 0.0:
                 msg = f"{name} must be above zero"
                 raise ValueError(msg)
         if min(self.friction, self.pressure, self.starts, *self.restraints) < 0.0:
             msg = "friction, pressure, starts and restraints cannot be negative"
             raise ValueError(msg)
-        if min(self.steps_per_frame, self.steps_per_stage) and (
-            self.starts > self.chunks * self.frames_per_chunk
-        ):
+        # Validate the integration intervals even when no starts are requested.
+        _ = self.steps_per_frame, self.steps_per_stage
+        if self.starts > self.chunks * self.frames_per_chunk:
             msg = f"{self.starts} starts need at least as many saved frames"
             raise ValueError(msg)
 
@@ -261,7 +264,11 @@ class DynamicsConfig:
 def _multiple(config: DynamicsConfig, longer: str, shorter: str) -> int:
     """Return how often one time fits into another, which must be a whole number."""
     ratio = getattr(config, longer) / getattr(config, shorter)
-    if ratio < 1.0 - _ROUNDING or abs(ratio - round(ratio)) > _ROUNDING * ratio:
+    if (
+        not math.isfinite(ratio)
+        or ratio < 1.0 - _ROUNDING
+        or abs(ratio - round(ratio)) > _ROUNDING * ratio
+    ):
         msg = f"{longer} must be a multiple of {shorter}"
         raise ValueError(msg)
     return round(ratio)
@@ -273,6 +280,21 @@ _TABLES: dict[str, type[StageConfig]] = {
     "spectra": SpectraConfig,
     "dynamics": DynamicsConfig,
 }
+
+
+def _check_finite(config: StageConfig) -> None:
+    """Reject non-finite scalar and array settings before doing arithmetic."""
+    for field in fields(config):
+        value = getattr(config, field.name)
+        items = value if isinstance(value, tuple) else (value,)
+        if any(isinstance(v, float) and not math.isfinite(v) for v in items):
+            msg = f"{field.name} must be finite"
+            raise ValueError(msg)
+
+
+def _table_name(kind: type) -> str:
+    """Return the TOML table for a configuration class."""
+    return next(name for name, cls in _TABLES.items() if issubclass(kind, cls))
 
 
 def load_config(path: str | Path) -> AnalysisConfig:
@@ -298,82 +320,76 @@ def load_dynamics_config(path: str | Path) -> DynamicsConfig:
 
 def dump_config(config: StageConfig) -> str:
     """Return a TOML file that reproduces ``config``, with absolute paths."""
-    [table] = [name for name, kind in _TABLES.items() if isinstance(config, kind)]
-    lines = [f"[{table}]"]
-    for item in dataclasses.fields(config):
+    lines = [f"[{_table_name(type(config))}]"]
+    for item in fields(config):
         value = getattr(config, item.name)
         if value is None:
             continue
-        if isinstance(value, Path):
-            value = str(value)
-        elif isinstance(value, tuple):
-            value = [str(e) if isinstance(e, Path) else e for e in value]
-        # Strings, numbers and lists of them look the same in JSON and TOML.
-        lines.append(f"{item.name} = {json.dumps(value, ensure_ascii=False)}")
+        # Strings, finite numbers and arrays of them look the same in JSON and TOML.
+        encoded = json.dumps(value, default=os.fspath, ensure_ascii=False)
+        lines.append(f"{item.name} = {encoded}")
     return "\n".join(lines) + "\n"
 
 
-def _load[Config](path: Path, kind: type[Config]) -> Config:
+def _load[Config: StageConfig](path: Path, kind: type[Config]) -> Config:
     """Read one table of a configuration file, and check the others as well."""
     try:
-        document = tomllib.loads(path.read_text(encoding="utf-8"))
+        with path.open("rb") as file:
+            document = tomllib.load(file)
     except tomllib.TOMLDecodeError as error:
         msg = f"{path} is not valid TOML: {error}"
         raise ValueError(msg) from error
     if unknown := [name for name in document if name not in _TABLES]:
         msg = f"{path} has an unknown table or setting: {', '.join(unknown)}"
         raise ValueError(msg)
-    configs = {
-        name: _read_table(path, name, table, _TABLES[name])
-        for name, table in document.items()
-    }
-    for config in configs.values():
+    requested = None
+    for name, table in document.items():
+        config = _read_table(path, name, table)
         if isinstance(config, kind):
-            return config
-    [needed] = [name for name, other in _TABLES.items() if other is kind]
-    msg = f"{path} has no [{needed}] table"
-    raise ValueError(msg)
+            requested = config
+    if requested is None:
+        msg = f"{path} has no [{_table_name(kind)}] table"
+        raise ValueError(msg)
+    return requested
 
 
-def _read_table(path: Path, name: str, table: object, kind: type) -> object:
+def _read_table(path: Path, name: str, table: object) -> StageConfig:
     """Turn a table into a configuration object of the given kind."""
     if not isinstance(table, dict):
         msg = f"{path} must have a table [{name}], not a setting"
         raise ValueError(msg)
-    hints = typing.get_type_hints(kind)
-    fields = dataclasses.fields(kind)
-    required = {f.name for f in fields if f.default is dataclasses.MISSING}
-    if missing := required - set(table):
+    kind = _TABLES[name]
+    settings = {field.name: field for field in fields(kind)}
+    required = {key for key, field in settings.items() if field.default is MISSING}
+    if missing := required - table.keys():
         msg = f"{path} is missing: {', '.join(sorted(missing))}"
         raise ValueError(msg)
-    values = {}
+    base = path.parent.resolve()
+    values: dict[str, Any] = {}
     for key, value in table.items():
-        if key not in hints:
+        if key not in settings:
             msg = f"{path} has an unknown setting: {key}"
             raise ValueError(msg)
-        if not _matches(value, hints[key]):
+        try:
+            values[key] = _convert(value, settings[key].type, base)
+        except TypeError as error:
             msg = f"{path} has the wrong type of value for {key}: {value!r}"
-            raise ValueError(msg)
-        values[key] = _convert(value, hints[key], path.parent.resolve())
+            raise ValueError(msg) from error
     return kind(**values)
 
 
-def _matches(value: object, hint: Any) -> bool:
-    """Return whether a TOML value fits the type of a setting."""
-    parts = typing.get_args(hint)
-    if typing.get_origin(hint) is tuple:
-        return isinstance(value, list) and all(_matches(v, parts[0]) for v in value)
-    if parts:
-        return any(_matches(value, part) for part in parts)
-    if isinstance(value, bool):
-        return hint is bool
-    accepted: Any = {float: (int, float), Path: str}.get(hint, hint)
-    return isinstance(value, accepted)
-
-
-def _convert(value: Any, hint: Any, base: Path) -> Any:
-    """Turn lists into tuples, and file names into paths that start at ``base``."""
-    parts = typing.get_args(hint)
-    if isinstance(value, list):
+def _convert(value: object, hint: object, base: Path) -> object:
+    """Check a TOML value against a field type, resolving paths and arrays."""
+    parts = get_args(hint)
+    if get_origin(hint) is tuple:
+        if not isinstance(value, list):
+            raise TypeError
         return tuple(_convert(entry, parts[0], base) for entry in value)
-    return base / value if Path in (hint, *parts) else value
+
+    accepted = parts or (hint,)
+    if Path in accepted and isinstance(value, str):
+        return base / value
+    # Match exact types so TOML booleans cannot pass as integers.
+    if type(value) in accepted or (type(value) is int and float in accepted):
+        return value
+    raise TypeError
