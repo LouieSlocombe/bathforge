@@ -228,8 +228,7 @@ def jackknife(
         groups: Largest number of samples. Neighbouring blocks are joined to reach it.
     """
     products, pairs = _grouped_blocks(series, max_lag, groups)
-    reduced = (products.sum(axis=0) - products) / (pairs.sum(axis=0) - pairs)
-    return [Correlation(values, series.timestep) for values in reduced]
+    return _leave_one_out(products, pairs, series.timestep)
 
 
 def mean_error(series: GapSeries, max_lag: float | None = None) -> float:
@@ -304,8 +303,8 @@ def compare_fits(
     temperature = settings.temperature
     thermal = thermal_energy(temperature)
     full = autocorrelation(series, settings.max_lag)
-    training = jackknife(series, settings.max_lag, _FOLDS)
     products, pairs = _grouped_blocks(series, settings.max_lag, _FOLDS)
+    training = _leave_one_out(products, pairs, series.timestep)
     if not pairs.all():
         msg = "too many frames are missing to compare fits"
         raise ValueError(msg)
@@ -386,7 +385,7 @@ def _grouped_blocks(
 ) -> tuple[FloatArray, FloatArray]:
     """Return lagged products and pair counts for at most ``groups`` parts.
 
-    There are enough parts, and enough pairs in them, to leave out any one of them.
+    Join adjacent blocks when there are more than the requested number of groups.
     """
     products, pairs = _blocks(series, lag_count(series, max_lag))
     count = len(products)
@@ -400,10 +399,19 @@ def _grouped_blocks(
         starts = np.linspace(0, count, groups + 1).astype(int)[:-1]
         products = np.add.reduceat(products, starts)
         pairs = np.add.reduceat(pairs, starts)
-    if not (pairs.sum(axis=0) - pairs).all():
+    return products, pairs
+
+
+def _leave_one_out(
+    products: FloatArray, pairs: FloatArray, timestep: float
+) -> list[Correlation]:
+    """Compute C(t) from all but one group for each jackknife sample."""
+    remaining = pairs.sum(axis=0) - pairs
+    if not remaining.all():
         msg = "too many frames are missing for an error estimate"
         raise ValueError(msg)
-    return products, pairs
+    reduced = (products.sum(axis=0) - products) / remaining
+    return [Correlation(values, timestep) for values in reduced]
 
 
 def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:

@@ -73,16 +73,18 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     baths = {}
     names = [f"{name}{end}" for name in sites for end in (".csv", ".json")]
     shared = None
+    correlations: dict[str, list[str]] = {name: [] for name in sites}
     if len(sites) > 1:
         with recorded_warnings():
             shared = correlate_sites(sites, config.max_lag)
+        for pair, message in shared.significant().items():
+            for name in pair:
+                correlations[name].append(message)
         names.append(f"{_CORRELATIONS}.json")
     for name, series in sites.items():
         with recorded_warnings() as messages:
             bath = _analyse_site(series, config, metadata, snapshots.get(name))
-        if shared is not None:
-            found = shared.significant().items()
-            messages += [message for pair, message in found if name in pair]
+        messages.extend(correlations[name])
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
     start_output(config.output, names)
     if shared is not None:
@@ -245,10 +247,11 @@ def _analyse_site(
     snapshots: GapSeries | None,
 ) -> Bath:
     """Compute the bath of one site, with a fit and modes if asked for."""
-    result = estimate(series, config.settings)
+    settings = config.settings
+    result = estimate(series, settings)
     points = []
     if config.fractions or config.strides:
-        points = convergence(series, config.settings, config.fractions, config.strides)
+        points = convergence(series, settings, config.fractions, config.strides)
     disorder = None
     if snapshots is not None:
         slow = slow_disorder(snapshots, series, config.max_lag)
@@ -257,7 +260,7 @@ def _analyse_site(
     if config.drude + config.brownian:
         correlation = autocorrelation(series, config.max_lag)
         fitted = fit(correlation, config.temperature, config.drude, config.brownian)
-        fitted = fit_errors(series, config.settings, fitted)
+        fitted = fit_errors(series, settings, fitted)
     if fitted is not None and config.modes:
         modes = discretise(evaluate(fitted.terms, result.density.energy), config.modes)
     return Bath(

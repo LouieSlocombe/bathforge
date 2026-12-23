@@ -172,7 +172,13 @@ def test_unknown_options_are_rejected() -> None:
 
 @pytest.mark.parametrize(
     ("energy", "values"),
-    [([0.0, 1.0], [0.0]), ([1.0, 2.0], [1.0, 1.0]), ([0.0, 1.0, 1.0], [0.0] * 3)],
+    [
+        ([0.0, 1.0], [0.0]),
+        ([1.0, 2.0], [1.0, 1.0]),
+        ([0.0, 1.0, 1.0], [0.0] * 3),
+        ([0.0, math.nan], [0.0, 1.0]),
+        ([0.0, math.inf], [0.0, 1.0]),
+    ],
 )
 def test_bad_grids_are_rejected(energy: list[float], values: list[float]) -> None:
     with pytest.raises(ValueError, match="energy"):

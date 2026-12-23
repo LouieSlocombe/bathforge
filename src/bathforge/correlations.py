@@ -6,6 +6,7 @@ that share frames, because only then can their fluctuations be compared.
 """
 
 import itertools
+import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -46,11 +47,13 @@ class SiteCorrelations:
 
         The chance of naming any pair at all is 1% when the sites are independent.
         """
-        pairs = list(itertools.combinations(range(len(self.sites)), 2))
+        pairs = math.comb(len(self.sites), 2)
+        if not pairs:
+            return {}
+        limit = t_distribution.isf(0.5 * _FALSE_ALARM / pairs, self.blocks - 1)
         found = {}
-        for i, j in pairs:
+        for i, j in itertools.combinations(range(len(self.sites)), 2):
             size, error = self.coefficients[i, j], self.errors[i, j]
-            limit = t_distribution.isf(0.5 * _FALSE_ALARM / len(pairs), self.blocks - 1)
             if abs(size) > limit * error:
                 a, b = self.sites[i], self.sites[j]
                 found[a, b] = (
@@ -132,9 +135,10 @@ def cross_correlation(
     blocks: list[list[FloatArray]] = []
     for replicas in zip(first.replicas, second.replicas, strict=True):
         (x, seen), (y, present) = map(fluctuation, replicas)
+        terms = ((x, y), (x**2, present), (seen, y**2))
         for start, stop in itertools.pairwise(block_edges(x.size, lags)):
             sums = []
-            for a, b in ((x, y), (x**2, present), (seen, y**2)):
+            for a, b in terms:
                 later = lagged_products(a, start, stop, lags, b)
                 earlier = lagged_products(b, start, stop, lags, a)
                 sums.append(np.append(earlier[:0:-1], later))
@@ -167,9 +171,12 @@ def _jackknife(
 ) -> tuple[FloatArray, FloatArray]:
     """Return coefficients and errors from sums over each block."""
     count = len(products)
-    sums = [products, squares, others]
-    whole = _coefficient(*(part.sum(axis=0) for part in sums))
-    samples = _coefficient(*(part.sum(axis=0) - part for part in sums))
+    parts = (products, squares, others)
+    totals = [part.sum(axis=0) for part in parts]
+    whole = _coefficient(*totals)
+    samples = _coefficient(
+        *(total - part for total, part in zip(totals, parts, strict=True))
+    )
     return whole, np.sqrt(count - 1) * np.std(samples, axis=0)
 
 

@@ -108,3 +108,8 @@ def test_a_site_that_does_not_move_is_uncorrelated() -> None:
     x = np.random.default_rng(1).normal(size=200)
     result = correlate_sites({"A": site(x), "B": site(np.ones(200))})
     assert result.coefficients[0, 1] == 0.0
+
+
+def test_a_single_site_has_no_significant_pairs() -> None:
+    result = correlate_sites({"A": site(np.arange(200.0))})
+    assert result.significant() == {}

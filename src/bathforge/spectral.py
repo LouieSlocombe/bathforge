@@ -95,8 +95,8 @@ class SpectralDensity:
         if self.energy.size < 2 or self.energy[0] != 0.0:  # noqa: PLR2004
             msg = "the energy grid must start at 0 and have at least 2 points"
             raise ValueError(msg)
-        if (np.diff(self.energy) <= 0.0).any():
-            msg = "the energy grid must be strictly increasing"
+        if not np.isfinite(self.energy).all() or (np.diff(self.energy) <= 0.0).any():
+            msg = "the energy grid must be finite and strictly increasing"
             raise ValueError(msg)
 
     @property
@@ -175,8 +175,11 @@ def lagged_products(
     """
     head, tail = x[start:stop], (x if y is None else y)[start : stop + lags]
     size = 2 ** int(np.ceil(np.log2(head.size + tail.size)))
-    product = np.conj(np.fft.rfft(head, size)) * np.fft.rfft(tail, size)
-    products: FloatArray = np.fft.irfft(product, size)[: lags + 1]
+    # For a full autocorrelation (or the last block), both slices are identical.
+    first = np.fft.rfft(head, size)
+    same = y is None and head.size == tail.size
+    second = first if same else np.fft.rfft(tail, size)
+    products: FloatArray = np.fft.irfft(first.conj() * second, size)[: lags + 1]
     return products
 
 
@@ -266,10 +269,11 @@ def fourier_integrals(
     steps = np.diff(energy)
     weights = 0.5 * (np.append(steps, 0.0) + np.append(0.0, steps))
     even, odd = weights * even, weights * odd
+    frequencies = energy / HBAR
     cosines, sines = np.empty(times.size), np.empty(times.size)
     for start in range(0, times.size, _TIMES_PER_GROUP):
         group = slice(start, start + _TIMES_PER_GROUP)
-        phase = np.outer(times[group], energy / HBAR)
+        phase = np.outer(times[group], frequencies)
         cosines[group] = np.cos(phase) @ even
         sines[group] = np.sin(phase) @ odd
     return cosines, sines
