@@ -159,6 +159,7 @@ def test_unsuitable_baths_are_explained(
         return capsys.readouterr().err
 
     bare = replace(baths["A"], metadata={**baths["A"].metadata, "disorder": None})
+    assert "lacks analysis metadata" in fails(replace(bare, metadata={}))
     assert "no disorder was saved for A" in fails(bare)
     assert "different temperatures: [77.0, 300.0]" in fails(
         replace(baths["A"], temperature=77.0)
@@ -167,3 +168,69 @@ def test_unsuitable_baths_are_explained(
     assert "cannot be called coupled" in fails(baths["A"], "coupled")
     (results / "manifest.txt").unlink()
     assert "no results of the analysis stage" in fails(baths["A"])
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("P.csv\n../A.csv\n", "invalid site names"),
+        ("P.csv\nP.csv\n", "each site only once"),
+        ("correlations.json\n", "at least one site"),
+    ],
+)
+def test_bad_manifests_are_rejected_before_reading_baths(
+    tmp_path: Path, contents: str, message: str
+) -> None:
+    (tmp_path / "config.toml").write_text("[analysis]\n")
+    (tmp_path / "manifest.txt").write_text(contents)
+    with pytest.raises(ValueError, match=message):
+        read_baths(tmp_path)
+
+
+def test_spectra_need_a_completed_analysis(config: Path) -> None:
+    results = config.parent / "results"
+    record = results / "config.toml"
+    record.unlink()
+    with pytest.raises(FileNotFoundError, match="incomplete results"):
+        read_baths(results)
+    record.write_text("[spectra]\n")
+    with pytest.raises(ValueError, match="analysis stage"):
+        read_baths(results)
+
+
+def test_overwrite_protects_inputs_and_unrelated_files(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = config.parent / "spectra"
+    output.mkdir()
+    note = output / "P.csv"
+    note.write_text("other data")
+    command = ["spectra", str(config), "--overwrite"]
+    assert main(command) == 1
+    assert "P.csv already exists" in capsys.readouterr().err
+    assert note.read_text() == "other data"
+    assert list(output.iterdir()) == [note]
+
+    config.write_text(
+        config.read_text().replace('output = "spectra"', 'output = "results"')
+    )
+    assert main(command) == 1
+    assert "different directory" in capsys.readouterr().err
+    assert list(read_baths(config.parent / "results")) == ["P", "A"]
+
+
+def test_a_failed_export_preserves_the_previous_analysis(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = config.parent / "results"
+    before = {p.name: p.read_bytes() for p in output.iterdir()}
+
+    def fail_on_second_bath(bath: Bath, stem: Path) -> None:
+        if stem.name == "A":
+            raise OSError("disk full")
+        write_bath(bath, stem)
+
+    monkeypatch.setattr("bathforge.stages.write_bath", fail_on_second_bath)
+    with pytest.raises(OSError, match="disk full"):
+        run_analysis(replace(load_config(config), window="hann"), overwrite=True)
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == before

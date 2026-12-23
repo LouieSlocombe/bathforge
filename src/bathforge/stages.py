@@ -3,7 +3,7 @@
 import json
 import math
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,7 @@ from .export import Bath, read_bath, write_bath, write_spectrum
 from .hamiltonian import ExcitonHamiltonian, read_hamiltonian
 from .models import discretise, evaluate, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
-from .results import MANIFEST, SAFE_NAME, check_free, finish_output, start_output
+from .results import SAFE_NAME, analysis_sites, check_free, staged_output
 from .series import GapSeries, read_gaps
 from .spectra import (
     DisorderSampling,
@@ -30,6 +30,11 @@ from .spectral import autocorrelation, lag_count
 
 _CORRELATIONS = "correlations"
 _COUPLED = "coupled"
+
+
+def _result_files(sites: Iterable[str]) -> list[str]:
+    """List the data and metadata files in site order, preserving dotted names."""
+    return [f"{name}{suffix}" for name in sites for suffix in (".csv", ".json")]
 
 
 def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str, Bath]:
@@ -71,7 +76,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     metadata = provenance([*config.files, *config.snapshots])
     sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
-    names = [f"{name}{end}" for name in sites for end in (".csv", ".json")]
+    names = _result_files(sites)
     shared = None
     correlations: dict[str, list[str]] = {name: [] for name in sites}
     if len(sites) > 1:
@@ -86,25 +91,19 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
             bath = _analyse_site(series, config, metadata, snapshots.get(name))
         messages.extend(correlations[name])
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
-    start_output(config.output, names)
-    if shared is not None:
-        _write_correlations(shared, config.output / f"{_CORRELATIONS}.json", metadata)
-    for name, bath in baths.items():
-        write_bath(bath, config.output / name)
-    finish_output(config)
+    with staged_output(config, names) as output:
+        if shared is not None:
+            _write_correlations(shared, output / f"{_CORRELATIONS}.json", metadata)
+        for name, bath in baths.items():
+            write_bath(bath, output / name)
     _show_warnings({name: bath.metadata["warnings"] for name, bath in baths.items()})
     return baths
 
 
 def read_baths(directory: str | Path) -> dict[str, Bath]:
     """Read every site saved by `run_analysis`, in the order of its input files."""
-    manifest = Path(directory) / MANIFEST
-    if not manifest.exists():
-        msg = f"{directory} has no results of the analysis stage"
-        raise FileNotFoundError(msg)
-    names = manifest.read_text(encoding="utf-8").splitlines()
-    sites = [name.removesuffix(".csv") for name in names if name.endswith(".csv")]
-    return {site: read_bath(Path(directory) / site) for site in sites}
+    directory = Path(directory)
+    return {site: read_bath(directory / site) for site in analysis_sites(directory)}
 
 
 def run_spectra(
@@ -128,13 +127,21 @@ def run_spectra(
     Warns:
         ResultWarning: If a spectrum may be unreliable. The messages are also saved.
     """
+    if config.output.resolve() == config.baths.resolve():
+        msg = "spectra output must be a different directory from baths"
+        raise ValueError(msg)
     baths = read_baths(config.baths)
     check_free(config.output, overwrite)
-    metadata = provenance(
-        [config.baths / f"{site}{end}" for site in baths for end in (".csv", ".json")]
-        + ([] if config.hamiltonian is None else [config.hamiltonian])
-    )
-    metadata["settings"] = asdict(config.grid)
+    for site, bath in baths.items():
+        if missing := {"mean_gap", "warnings"} - bath.metadata.keys():
+            msg = f"{site}.json lacks analysis metadata: {', '.join(sorted(missing))}"
+            raise ValueError(msg)
+    inputs = [config.baths / name for name in _result_files(baths)]
+    if config.hamiltonian is not None:
+        inputs.append(config.hamiltonian)
+    metadata = provenance(inputs)
+    grid = config.grid
+    metadata["settings"] = asdict(grid)
     metadata["bath_warnings"] = {
         site: bath.metadata["warnings"] for site, bath in baths.items()
     }
@@ -142,9 +149,7 @@ def run_spectra(
     for site, bath in baths.items():
         vertical = bath.metadata["mean_gap"]
         with recorded_warnings() as messages:
-            spectra[site] = spectrum(
-                bath.density, bath.temperature, vertical, config.grid
-            )
+            spectra[site] = spectrum(bath.density, bath.temperature, vertical, grid)
         records[site] = {**metadata, "vertical": vertical, "warnings": messages}
     if config.hamiltonian is not None:
         if _COUPLED in baths:
@@ -153,18 +158,16 @@ def run_spectra(
         hamiltonian = read_hamiltonian(config.hamiltonian)
         disorder = _disorder(config, baths) if config.samples else None
         with recorded_warnings() as messages:
-            spectra[_COUPLED] = _coupled(hamiltonian, baths, disorder, config.grid)
+            spectra[_COUPLED] = _coupled(hamiltonian, baths, disorder, grid)
         records[_COUPLED] = {
             **metadata,
             "hamiltonian": hamiltonian.matrix.tolist(),
             "disorder": None if disorder is None else asdict(disorder),
             "warnings": messages,
         }
-    names = [f"{name}{end}" for name in spectra for end in (".csv", ".json")]
-    start_output(config.output, names)
-    for name, result in spectra.items():
-        write_spectrum(result, config.output / name, records[name])
-    finish_output(config)
+    with staged_output(config, _result_files(spectra)) as output:
+        for name, result in spectra.items():
+            write_spectrum(result, output / name, records[name])
     _show_warnings({name: record["warnings"] for name, record in records.items()})
     return spectra
 
@@ -173,14 +176,18 @@ def _disorder(config: SpectraConfig, baths: dict[str, Bath]) -> DisorderSampling
     """Return the disorder given in the configuration, or else that of the baths."""
     widths = config.disorder
     if not widths:
-        saved = {site: bath.metadata["disorder"] for site, bath in baths.items()}
-        if missing := [site for site, value in saved.items() if value is None]:
+        saved = {
+            site: slow["width"]
+            for site, bath in baths.items()
+            if (slow := bath.metadata.get("disorder")) is not None
+        }
+        if missing := [site for site in baths if site not in saved]:
             msg = (
                 f"no disorder was saved for {', '.join(missing)}; set disorder, or "
                 "snapshots in the analysis"
             )
             raise ValueError(msg)
-        widths = tuple(value["width"] for value in saved.values())
+        widths = tuple(saved.values())
     return DisorderSampling(widths, config.samples, config.seed)
 
 
