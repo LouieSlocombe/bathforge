@@ -9,9 +9,10 @@ to the q_A, so the derivative of that sum with q_A held fixed is exact.
 
 import ctypes
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
 import numpy as np
 
@@ -46,9 +47,13 @@ class DftbPlus:
 
     The DFTB+ package from conda-forge allows one calculation at a time in each process,
     so close one before opening the next. Several molecules need several processes.
+    A context manager closes the calculation even on a Python exception::
+
+        with DftbPlus(input_file, output) as engine:
+            result = engine.compute(positions, charges, places)
     """
 
-    _in_use: ClassVar[bool] = False
+    _active: ClassVar[DftbPlus | None] = None
 
     def __init__(self, input_file: str | Path, output: str | Path) -> None:
         """Read an input file in the HSD format of DFTB+.
@@ -59,19 +64,40 @@ class DftbPlus:
                 be periodic.
             output: File for the messages of DFTB+.
         """
-        if DftbPlus._in_use:
+        if DftbPlus._active is not None:
             msg = "close the other DFTB+ calculation in this process first"
             raise RuntimeError(msg)
         self._library = _load_library()
-        DftbPlus._in_use = True
         self._handle = (ctypes.c_void_p * 1)()
         tree = (ctypes.c_void_p * 1)()
         name = ctypes.c_char_p(str(input_file).encode())
-        self._library.dftbp_init(self._handle, str(output).encode())
-        self._library.dftbp_get_input_from_file(self._handle, name, tree)
-        self._library.dftbp_process_input(self._handle, tree)
-        self._library.dftbp_input_final(tree)
-        self.atoms: int = self._library.dftbp_get_nr_atoms(self._handle)
+        log = str(output).encode()
+        # __exit__ cannot clean up an exception raised during construction.
+        with ExitStack() as cleanup:
+            DftbPlus._active = self
+            cleanup.callback(self.close)
+            self._library.dftbp_init(self._handle, log)
+            self._library.dftbp_get_input_from_file(self._handle, name, tree)
+            try:
+                self._library.dftbp_process_input(self._handle, tree)
+            finally:
+                self._library.dftbp_input_final(tree)
+            self.atoms: int = self._library.dftbp_get_nr_atoms(self._handle)
+            cleanup.pop_all()
+
+    def __enter__(self) -> Self:
+        """Return this calculation if it is still open."""
+        self._check_open()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """Close the calculation on leaving the block."""
+        self.close()
+
+    def _check_open(self) -> None:
+        if DftbPlus._active is not self:
+            msg = "this DFTB+ calculation is closed"
+            raise RuntimeError(msg)
 
     def compute(
         self, positions: FloatArray, charges: FloatArray, places: FloatArray
@@ -83,6 +109,7 @@ class DftbPlus:
             charges: Point charges in units of e.
             places: Position of each point charge in bohr, one per row.
         """
+        self._check_open()
         if positions.shape != (self.atoms, 3) or places.shape != (charges.size, 3):
             msg = f"{self.atoms} atoms and {charges.size} charges need x, y, z rows"
             raise ValueError(msg)
@@ -103,9 +130,11 @@ class DftbPlus:
         )
 
     def close(self) -> None:
-        """Free the memory held by DFTB+. No calculation is possible afterwards."""
-        self._library.dftbp_final(self._handle)
-        DftbPlus._in_use = False
+        """Free the memory held by DFTB+ if the calculation is still open."""
+        if DftbPlus._active is self:
+            if self._handle[0] is not None:
+                self._library.dftbp_final(self._handle)
+            DftbPlus._active = None
 
 
 def _pull(

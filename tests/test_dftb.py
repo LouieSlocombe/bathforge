@@ -3,6 +3,7 @@
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -49,14 +50,19 @@ ParserOptions {{ ParserVersion = 14 }}
 
 
 @pytest.fixture
-def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[DftbPlus]:
-    """Return a DFTB3 calculation of formaldehyde."""
+def input_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Prepare a DFTB3 calculation of formaldehyde."""
     # DFTB+ writes files into the current directory.
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "input.hsd").write_text(INPUT)
-    engine = DftbPlus("input.hsd", "output.txt")
-    yield engine
-    engine.close()
+    path = tmp_path / "input.hsd"
+    path.write_text(INPUT)
+    return path
+
+
+@pytest.fixture
+def engine(input_file: Path) -> Iterator[DftbPlus]:
+    with DftbPlus(input_file, "output.txt") as calculation:
+        yield calculation
 
 
 def slope(energy: Callable[[FloatArray], float], places: FloatArray) -> FloatArray:
@@ -88,9 +94,12 @@ def test_forces_and_charges_add_up_to_zero(engine: DftbPlus) -> None:
     assert result.charges[1] < -0.2
 
 
-def test_wrong_shapes_are_rejected(engine: DftbPlus) -> None:
-    with pytest.raises(ValueError, match="4 atoms and 4 charges"):
+def test_wrong_shapes_raise_and_close_the_calculation(input_file: Path) -> None:
+    engine = DftbPlus(input_file, "output.txt")
+    with pytest.raises(ValueError, match="4 atoms and 4 charges"), engine:
         engine.compute(FORMALDEHYDE[:3], CHARGES, PLACES)
+    with pytest.raises(RuntimeError, match="closed"):
+        engine.compute(FORMALDEHYDE / BOHR, CHARGES, PLACES / BOHR)
 
 
 def test_the_number_of_charges_can_change(engine: DftbPlus) -> None:
@@ -102,8 +111,30 @@ def test_the_number_of_charges_can_change(engine: DftbPlus) -> None:
     assert again.charge_gradient == pytest.approx(few.charge_gradient, abs=1e-8)
 
 
+def test_closing_twice_keeps_the_next_calculation_open(input_file: Path) -> None:
+    first = DftbPlus(input_file, "first.txt")
+    first.close()
+    with DftbPlus(input_file, "second.txt") as second:
+        first.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            first.compute(FORMALDEHYDE / BOHR, CHARGES, PLACES / BOHR)
+        second.compute(FORMALDEHYDE / BOHR, CHARGES, PLACES / BOHR)
+
+
+def test_a_failed_initialisation_does_not_block_the_next_run(input_file: Path) -> None:
+    with patch("bathforge.dftb._load_library") as load:
+        library = load.return_value
+        library.dftbp_init.side_effect = OSError("initialisation failed")
+        with pytest.raises(OSError, match="initialisation failed"):
+            DftbPlus(input_file, "first.txt")
+        library.dftbp_final.assert_not_called()
+
+    with DftbPlus(input_file, "second.txt") as engine:
+        assert engine.atoms == len(FORMALDEHYDE)
+
+
 @pytest.mark.usefixtures("engine")
-def test_a_second_calculation_needs_the_first_to_be_closed() -> None:
+def test_a_second_calculation_needs_the_first_to_be_closed(input_file: Path) -> None:
     # Without this check, DFTB+ would stop the whole process.
     with pytest.raises(RuntimeError, match="close the other"):
-        DftbPlus("input.hsd", "other.txt")
+        DftbPlus(input_file, "other.txt")
