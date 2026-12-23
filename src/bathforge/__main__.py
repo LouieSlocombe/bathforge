@@ -1,13 +1,14 @@
 """Command-line interface for bathforge."""
 
+# Keep help and version fast by importing each stage inside its command.
+# ruff: noqa: PLC0415
+
 import argparse
 import sys
 from collections.abc import Sequence
 
 from . import __version__
-from .config import load_config, load_dynamics_config, load_spectra_config
 from .provenance import recorded_warnings
-from .stages import run_analysis, run_spectra
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -16,11 +17,29 @@ def build_parser() -> argparse.ArgumentParser:
         prog="bathforge",
         description="QM/MM molecular dynamics for constructing atomistic "
         "spectral densities and quantum bath models.",
+        suggest_on_error=True,
     )
     parser.add_argument("--version", action="version", version=__version__)
     stages = parser.add_subparsers(dest="stage", title="stages")
-    for name, (_, text, description) in _STAGES.items():
-        stage = stages.add_parser(name, help=text, description=description)
+    dynamics = stages.add_parser(
+        "dynamics",
+        help="run or resume classical molecular dynamics",
+        description="Run or resume classical dynamics using the [dynamics] table.",
+    )
+    dynamics.set_defaults(run=_dynamics)
+    analysis = stages.add_parser(
+        "analyse",
+        help="turn energy gaps into spectral densities",
+        description="Turn gaps into spectral densities using the [analysis] table.",
+    )
+    analysis.set_defaults(run=_analyse)
+    spectra = stages.add_parser(
+        "spectra",
+        help="compute spectra from spectral densities",
+        description="Turn spectral densities into spectra using the [spectra] table.",
+    )
+    spectra.set_defaults(run=_spectra)
+    for stage in (dynamics, analysis, spectra):
         stage.add_argument("config", help="TOML configuration file")
         stage.add_argument(
             "--overwrite",
@@ -37,10 +56,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.stage is None:
         parser.print_help()
         return 0
-    run, *_ = _STAGES[arguments.stage]
     try:
         with recorded_warnings() as messages:
-            run(arguments.config, arguments.overwrite)
+            arguments.run(arguments.config, arguments.overwrite)
     except (OSError, ValueError) as error:
         print(f"bathforge: error: {error}", file=sys.stderr)
         return 1
@@ -51,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _analyse(path: str, overwrite: bool) -> None:
     """Run the analysis stage and print a summary."""
+    from .config import load_config
+    from .stages import run_analysis
+
     config = load_config(path)
     baths = run_analysis(config, overwrite=overwrite)
     print("site  reorganisation energy (cm^-1)")
@@ -81,9 +102,13 @@ def _analyse(path: str, overwrite: bool) -> None:
 
 def _spectra(path: str, overwrite: bool) -> None:
     """Run the spectra stage and print the peak positions."""
+    from .config import load_spectra_config
+    from .stages import run_spectra
+
     config = load_spectra_config(path)
+    spectra = run_spectra(config, overwrite=overwrite)
     print("spectrum  absorption and fluorescence peaks (cm^-1)")
-    for name, result in run_spectra(config, overwrite=overwrite).items():
+    for name, result in spectra.items():
         peaks = [
             result.energy[line.argmax()]
             for line in (result.absorption, result.fluorescence)
@@ -94,31 +119,12 @@ def _spectra(path: str, overwrite: bool) -> None:
 
 def _dynamics(path: str, overwrite: bool) -> None:
     """Run or resume the classical dynamics stage."""
-    # OpenMM takes a while to load, and the other stages do not need it.
-    from .dynamics import run_dynamics  # noqa: PLC0415
+    from .config import load_dynamics_config
+    from .dynamics import run_dynamics
 
     config = load_dynamics_config(path)
     files = run_dynamics(config, overwrite=overwrite)
     print(f"{len(files)} trajectory files are in {config.output}")
-
-
-_STAGES = {
-    "dynamics": (
-        _dynamics,
-        "run or resume classical molecular dynamics",
-        "Run classical dynamics, or continue it, using the [dynamics] table.",
-    ),
-    "analyse": (
-        _analyse,
-        "turn energy gaps into spectral densities",
-        "Turn energy gaps into spectral densities, using the [analysis] table.",
-    ),
-    "spectra": (
-        _spectra,
-        "compute spectra from spectral densities",
-        "Turn spectral densities into spectra, using the [spectra] table.",
-    ),
-}
 
 
 if __name__ == "__main__":

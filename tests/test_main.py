@@ -27,3 +27,11 @@ def test_cli_reports_its_version(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert exit_info.value.code == 0
     assert capsys.readouterr().out == f"{__version__}\n"
+
+
+def test_cli_suggests_the_closest_stage(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["analyze"])
+
+    assert exit_info.value.code == 2
+    assert "maybe you meant 'analyse'" in capsys.readouterr().err
