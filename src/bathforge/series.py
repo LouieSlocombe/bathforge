@@ -4,6 +4,7 @@ import dataclasses
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -172,17 +173,18 @@ def read_gaps(
     trajectories = []
     for path in tables:
         names, data = times.remove(path, *_read_table(Path(path)))
-        trajectories.append((str(path), names, data * factor))
+        data *= factor
+        trajectories.append((str(path), names, data))
     trajectories += [_stored_gaps(data, timestep) for data in stored]
     first, names, _ = trajectories[0]
     for label, other, _ in trajectories:
         if other != names:
             msg = f"{label} has sites {other}, but {first} has {names}"
             raise ValueError(msg)
-    labels = [label for label, _, _ in trajectories]
+    labels = tuple(label for label, _, _ in trajectories)
     return {
-        name: GapSeries.from_arrays(
-            [data[:, i] for *_, data in trajectories], timestep, trajectories=labels
+        name: GapSeries(
+            tuple(data[:, i] for _, _, data in trajectories), timestep, labels
         )
         for i, name in enumerate(names)
     }
@@ -256,11 +258,10 @@ class _TimeColumn:
 
     def _is_ramp(self, where: str, column: FloatArray) -> bool:
         """Return whether a column that is not known to hold times does so anyway."""
-        steps = np.diff(column)
-        if column.size < _MIN_RAMP or not np.isfinite(column).all():
+        if column.size < _MIN_RAMP:
             return False
-        step = float(np.median(steps))
-        if step <= 0.0 or (np.abs(steps - step) > EVEN * step).any():
+        step, uneven = frame_spacing(column)
+        if uneven is not None:
             return False
         if abs(step * self.factor - self.timestep) <= EVEN * self.timestep:
             return True
@@ -273,27 +274,39 @@ class _TimeColumn:
 
 def _read_table(path: Path) -> tuple[list[str], FloatArray]:
     """Return the column names, if any, and a (frames, columns) array from one file."""
-    names: list[str] = []
-    if path.suffix == ".npy":
-        data = np.load(path, allow_pickle=False).astype(np.float64)
-    else:
-        text = path.read_text(encoding="utf-8").replace(",", " ")
-        lines = (line.split("#", 1)[0].split() for line in text.splitlines())
-        rows = [row for row in lines if row]
-        if rows and not _is_numeric(rows[0]):
-            names = rows.pop(0)
-        if len({len(row) for row in rows}) != 1:
-            msg = (
-                f"{path} must have the same number of columns in every row; write nan "
-                "for a missing energy"
-            )
-            raise ValueError(msg)
-        data = np.array(rows, dtype=np.float64)
+    if path.suffix.lower() != ".npy":
+        return _read_text(path)
+    data = np.asarray(np.load(path, allow_pickle=False), dtype=np.float64)
     if data.ndim == 1:
         data = data[:, np.newaxis]
     if data.ndim != 2:  # noqa: PLR2004
         msg = f"{path} must hold a one- or two-dimensional array"
         raise ValueError(msg)
+    return [], data
+
+
+def _read_text(path: Path) -> tuple[list[str], FloatArray]:
+    """Inspect the first row for names, then stream the numeric rows to NumPy."""
+    names: list[str] = []
+    with path.open(encoding="utf-8") as file:
+        lines = (line.partition("#")[0].replace(",", " ").strip() for line in file)
+        rows = (line for line in lines if line)
+        first = next(rows, "")
+        fields = first.split()
+        if not _is_numeric(fields):
+            names = fields
+            first = next(rows, "")
+        if not first:
+            msg = f"{path} has no rows of energies"
+            raise ValueError(msg)
+        try:
+            data = np.loadtxt(chain([first], rows), ndmin=2)
+        except ValueError as error:
+            msg = (
+                f"{path}: {error}. Use the same number of columns in every row "
+                "and write nan for a missing energy"
+            )
+            raise ValueError(msg) from error
     if names and (len(names) != data.shape[1] or len(set(names)) != len(names)):
         msg = f"{path} needs one unique name per column, got {names}"
         raise ValueError(msg)

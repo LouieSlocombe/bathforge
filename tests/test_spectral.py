@@ -220,6 +220,14 @@ def test_gaps_are_read_from_text_and_binary_files(tmp_path: Path) -> None:
         read_gaps([text, tmp_path / "c.dat"], 1.0)
 
 
+def test_a_headerless_file_keeps_the_first_numeric_row(tmp_path: Path) -> None:
+    path = tmp_path / "gaps.csv"
+    path.write_text("\n # comment\n1, 2\n\n3 4 # two sites\n5,6\n")
+    sites = read_gaps([path], 1.0)
+    np.testing.assert_array_equal(sites["site1"].replicas[0], [1, 3, 5])
+    np.testing.assert_array_equal(sites["site2"].replicas[0], [2, 4, 6])
+
+
 @pytest.mark.parametrize(
     ("header", "unit", "options"),
     [
@@ -262,6 +270,8 @@ def test_impossible_times_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="after frame 10"):
         read(np.where(even == 50.0, math.nan, even))
     with pytest.raises(ValueError, match="after frame 1"):
+        read(np.full_like(even, math.inf))
+    with pytest.raises(ValueError, match="after frame 1"):
         read(np.zeros(40))
     with pytest.raises(ValueError, match="column frame rises by 1 "):
         read(np.arange(40.0), "frame A")
@@ -281,6 +291,8 @@ def test_unreadable_gap_files_are_rejected(tmp_path: Path) -> None:
     for name, text in {
         "ragged": "1 2\n3\n",
         "empty": "",
+        "header": "A,B\n# missing rows\n",
+        "invalid": "A,B\n1,2\n3,oops\n",
         "names": "A A\n1 2\n",
     }.items():
         path = tmp_path / name

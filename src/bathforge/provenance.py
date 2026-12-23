@@ -57,10 +57,14 @@ def provenance(
             **{name: version(name) for name in ("bathforge", *packages)},
         },
         "code": code_state(),
-        "inputs": {
-            str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs
-        },
+        "inputs": {str(path): _checksum(path) for path in inputs},
     }
+
+
+def _checksum(path: Path) -> str:
+    """Hash a trajectory without keeping another copy in memory."""
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def code_state(package: Path = _PACKAGE) -> dict[str, str | bool | None]:

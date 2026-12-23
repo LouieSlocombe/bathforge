@@ -30,6 +30,7 @@ A frame whose calculation failed holds NaN. It must not be left out.
 """
 
 import json
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,8 +79,14 @@ class FrameData:
         if not self.sites or len(set(self.sites)) != len(self.sites):
             msg = f"trajectory {self.trajectory} needs unique site names"
             raise ValueError(msg)
-        if self.times.ndim != 1 or not self.times.size:
-            msg = f"trajectory {self.trajectory} needs a list of times"
+        if (
+            self.times.ndim != 1
+            or not self.times.size
+            or not np.isfinite(self.times).all()
+        ):
+            msg = (
+                f"trajectory {self.trajectory} needs a list of times with finite values"
+            )
             raise ValueError(msg)
         frames, sites, states = self.times.size, len(self.sites), self.states
         shapes = {
@@ -142,11 +149,13 @@ def frame_spacing(times: FloatArray) -> tuple[float, int | None]:
 
     The second value is ``None`` when the times are evenly spaced.
     """
+    finite = np.isfinite(times)
+    if not finite.all():
+        return math.nan, max(0, int(finite.argmin()) - 1)
     steps = np.diff(times)
-    step = float(np.nanmedian(steps))
-    # Written this way round, the test also catches times that are not numbers.
-    uneven = np.flatnonzero(~((np.abs(steps - step) <= EVEN * step) & (steps > 0.0)))
-    return step, int(uneven[0]) if uneven.size else None
+    step = float(np.median(steps))
+    uneven = (steps <= 0.0) | (np.abs(steps - step) > EVEN * step)
+    return step, int(uneven.argmax()) if uneven.any() else None
 
 
 def write_frames(data: FrameData, path: str | Path) -> None:
@@ -216,7 +225,9 @@ def _read_file(path: Path) -> FrameData:
             except ValueError as error:
                 msg = f"{path}: {name}: {error}"
                 raise ValueError(msg) from None
-            return np.asarray(file[name][()], dtype=np.float64) * scale
+            values = np.asarray(file[name][()], dtype=np.float64)
+            values *= scale
+            return values
 
         text = file["provenance"].asstr()[()] if "provenance" in file else "[]"
         return FrameData(

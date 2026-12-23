@@ -161,6 +161,7 @@ def test_missing_and_repeated_parts_are_rejected(tmp_path: Path) -> None:
     [
         ({"sites": ("A", "A")}, "unique site names"),
         ({"times": np.empty(0)}, "list of times"),
+        ({"times": np.full(FRAMES, np.nan)}, "finite"),
         ({"times": np.full(FRAMES, 5.0)}, "uneven or repeated times"),
         (
             {"energies": None, "dipoles": None, "couplings": None},
