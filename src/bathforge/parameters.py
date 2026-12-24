@@ -88,7 +88,7 @@ def fetch_parameters(directory: str | Path, name: str = "3ob-freq") -> dict[str,
     of ``3ob`` in ``dat/slko/3ob-3-1``.
 
     Args:
-        directory: Directory for the files. It must be new, empty or hold this set.
+        directory: Directory for the files. It must be new or hold this set already.
         name: Name of the set in `PARAMETER_SETS`.
 
     Returns:
@@ -112,8 +112,9 @@ def fetch_parameters(directory: str | Path, name: str = "3ob-freq") -> dict[str,
     }
     if _total(directory) == chosen.checksum:
         return record
-    if directory.is_file() or (directory.exists() and any(directory.iterdir())):
-        msg = f"{directory} holds something other than {name}; choose another directory"
+    if directory.exists():
+        # Even an empty one is not replaced, because a shell may be working in it.
+        msg = f"{directory} exists but does not hold {name}; choose a new directory"
         raise ValueError(msg)
     directory.parent.mkdir(parents=True, exist_ok=True)
     try:

@@ -114,20 +114,24 @@ def test_a_damaged_download_leaves_nothing_behind(
 
 
 @pytest.mark.usefixtures("archives")
-def test_other_files_are_not_replaced(tmp_path: Path) -> None:
-    full = tmp_path / "full"
+def test_nothing_that_exists_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full, empty = tmp_path / "full", tmp_path / "empty"
     full.mkdir()
+    empty.mkdir()
+    monkeypatch.chdir(empty)
     notes = full / "notes.txt"
     notes.write_text("mine")
-    for path in (full, notes):
-        with pytest.raises(ValueError, match="choose another directory"):
+    for path in (full, notes, empty, Path()):
+        with pytest.raises(ValueError, match="choose a new directory"):
             fetch_parameters(path)
     assert [path.read_text() for path in full.iterdir()] == ["mine"]
 
     changed = tmp_path / "changed"
     fetch_parameters(changed)
     (changed / "C-H.skf").write_text("mine")
-    with pytest.raises(ValueError, match="something other than 3ob-freq"):
+    with pytest.raises(ValueError, match="does not hold 3ob-freq"):
         fetch_parameters(changed)
     assert (changed / "C-H.skf").read_text() == "mine"
     with pytest.raises(ValueError, match="'mio'; choose one of: 3ob-freq"):
