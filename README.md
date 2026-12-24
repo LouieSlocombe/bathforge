@@ -40,7 +40,7 @@ python -m pip install gpu4pyscf-cuda12x
 
 ## Use
 
-The commands share a TOML file. Paths in it are relative to the file's directory.
+The stages share a TOML file. Paths in it are relative to the file's directory.
 Each command checks all tables and runs the requested stage. Use a separate
 output directory for each stage.
 
@@ -221,6 +221,24 @@ OpenMM checkpoints leave out the random numbers of the barostat. At constant pre
 the frames after an interruption therefore differ from those of a run without one, but
 they sample the same ensemble. A system without periodic boundaries needs `pressure = 0`.
 
+### DFTB3 parameters
+
+DFTB+ needs parameter files, which are not part of bathforge because they have another
+licence (CC BY-SA 4.0). This command downloads them into a new directory:
+
+```sh
+bathforge parameters 3ob-freq
+```
+
+You get the 3OB files, but those for C–C, C–N and C–O come from 3OB-freq. They give
+better vibrational frequencies and less accurate energies. Use `--set 3ob` if energies
+matter more. The command compares the files with a checksum and prints the papers that
+publications must cite. It only checks files that are already there, so you can also copy
+the directory to a computer without internet access.
+
+There is no stage for DFTB3 dynamics yet. In Python, `bathforge.dftb` computes the forces,
+and `bathforge.parameters` returns a record of the files for the metadata of a run.
+
 ### Python
 
 The Python API uses energies in cm⁻¹, times in fs and temperatures in K unless
@@ -252,6 +270,7 @@ for site, bath in baths.items():
 | `bathforge.cumulants` | How coupled sites respond to light, and relaxation rates |
 | `bathforge.dynamics` | Classical dynamics with OpenMM |
 | `bathforge.dftb` | DFTB+ forces on atoms and on the point charges around them |
+| `bathforge.parameters` | Download the parameter files for DFTB3 and record their version |
 | `bathforge.workers` | Run engines that may crash, and compute all frames in jobs that can resume |
 | `bathforge.export` | Read and write results, and convert fits and coupled sites to QuTiP |
 

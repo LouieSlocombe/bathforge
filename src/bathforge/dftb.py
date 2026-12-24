@@ -5,6 +5,8 @@ That interface returns the forces on the QM atoms, but not those on the point ch
 They follow from the net charges q_A of the QM atoms. DFTB+ couples a point charge Q_B
 to them by the sum over A of q_A Q_B / r_AB, and its energy is stationary with respect
 to the q_A, so the derivative of that sum with q_A held fixed is exact.
+
+`bathforge.parameters` downloads the parameter files that DFTB+ needs.
 """
 
 import ctypes

@@ -20,20 +20,20 @@ def build_parser() -> argparse.ArgumentParser:
         suggest_on_error=True,
     )
     parser.add_argument("--version", action="version", version=__version__)
-    stages = parser.add_subparsers(dest="stage", title="stages")
-    dynamics = stages.add_parser(
+    commands = parser.add_subparsers(dest="command", title="commands")
+    dynamics = commands.add_parser(
         "dynamics",
         help="run or resume classical molecular dynamics",
         description="Run or resume classical dynamics using the [dynamics] table.",
     )
     dynamics.set_defaults(run=_dynamics)
-    analysis = stages.add_parser(
+    analysis = commands.add_parser(
         "analyse",
         help="turn energy gaps into spectral densities",
         description="Turn gaps into spectral densities using the [analysis] table.",
     )
     analysis.set_defaults(run=_analyse)
-    spectra = stages.add_parser(
+    spectra = commands.add_parser(
         "spectra",
         help="compute spectra from spectral densities",
         description="Turn spectral densities into spectra using the [spectra] table.",
@@ -46,6 +46,19 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="replace results already in the output directory",
         )
+    parameters = commands.add_parser(
+        "parameters",
+        help="download the parameter files for DFTB3",
+        description="Download the 3OB parameters for DFTB+ and print the papers to "
+        "cite. Nothing is downloaded if the files are already there.",
+    )
+    parameters.set_defaults(run=_parameters)
+    parameters.add_argument("directory", help="directory for the files")
+    parameters.add_argument(
+        "--set",
+        default="3ob-freq",
+        help="3ob for general use, or 3ob-freq for better frequencies (default)",
+    )
     return parser
 
 
@@ -53,12 +66,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = build_parser()
     arguments = parser.parse_args(argv)
-    if arguments.stage is None:
+    if arguments.command is None:
         parser.print_help()
         return 0
     try:
         with recorded_warnings() as messages:
-            arguments.run(arguments.config, arguments.overwrite)
+            arguments.run(arguments)
     except (OSError, ValueError) as error:
         print(f"bathforge: error: {error}", file=sys.stderr)
         return 1
@@ -67,13 +80,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _analyse(path: str, overwrite: bool) -> None:
+def _analyse(arguments: argparse.Namespace) -> None:
     """Run the analysis stage and print a summary."""
     from .config import load_config
     from .stages import HAMILTONIAN, run_analysis
 
-    config = load_config(path)
-    baths = run_analysis(config, overwrite=overwrite)
+    config = load_config(arguments.config)
+    baths = run_analysis(config, overwrite=arguments.overwrite)
     print("site  reorganisation energy (cm^-1)")
     for name, bath in baths.items():
         lam = bath.density.reorganisation_energy
@@ -102,13 +115,13 @@ def _analyse(path: str, overwrite: bool) -> None:
     print(f"Results are in {config.output}")
 
 
-def _spectra(path: str, overwrite: bool) -> None:
+def _spectra(arguments: argparse.Namespace) -> None:
     """Run the spectra stage and print the peak positions."""
     from .config import load_spectra_config
     from .stages import run_spectra
 
-    config = load_spectra_config(path)
-    spectra = run_spectra(config, overwrite=overwrite)
+    config = load_spectra_config(arguments.config)
+    spectra = run_spectra(config, overwrite=arguments.overwrite)
     print("spectrum  absorption and fluorescence peaks (cm^-1)")
     for name, result in spectra.items():
         peaks = [
@@ -119,11 +132,11 @@ def _spectra(path: str, overwrite: bool) -> None:
     print(f"Results are in {config.output}")
 
 
-def _dynamics(path: str, overwrite: bool) -> None:
+def _dynamics(arguments: argparse.Namespace) -> None:
     """Run or resume the classical dynamics stage."""
     from .config import load_dynamics_config
 
-    config = load_dynamics_config(path)
+    config = load_dynamics_config(arguments.config)
     try:
         from .dynamics import run_dynamics
     except ModuleNotFoundError as error:
@@ -131,8 +144,20 @@ def _dynamics(path: str, overwrite: bool) -> None:
             raise
         msg = "dynamics needs OpenMM. Use Conda with build_tools/environment.yml"
         raise ValueError(msg) from error
-    files = run_dynamics(config, overwrite=overwrite)
+    files = run_dynamics(config, overwrite=arguments.overwrite)
     print(f"{len(files)} trajectory files are in {config.output}")
+
+
+def _parameters(arguments: argparse.Namespace) -> None:
+    """Download parameters for DFTB+ and print the papers to cite."""
+    from .parameters import fetch_parameters
+
+    record = fetch_parameters(arguments.directory, arguments.set)
+    print(f"{arguments.directory} holds {' with '.join(record['archives'])}")
+    print(f"Licence: {record['licence']}")
+    print("Publications must cite the papers for the elements that they use:")
+    for elements, paper in record["citations"].items():
+        print(f"  {elements}: {paper}")
 
 
 if __name__ == "__main__":
