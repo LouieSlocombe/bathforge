@@ -186,6 +186,14 @@ def test_bad_grids_are_rejected(energy: list[float], values: list[float]) -> Non
 
 
 @pytest.mark.parametrize(
+    ("value", "slope"), [(math.nan, 1.0), (math.inf, 1.0), (1.0, math.nan)]
+)
+def test_densities_that_are_not_finite_are_rejected(value: float, slope: float) -> None:
+    with pytest.raises(ValueError, match="slope of J must be finite"):
+        SpectralDensity(np.array([0.0, 1.0]), np.array([0.0, value]), slope)
+
+
+@pytest.mark.parametrize(
     ("replicas", "timestep"),
     [
         ((), 1.0),

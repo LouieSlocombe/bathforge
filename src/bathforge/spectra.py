@@ -6,6 +6,7 @@ lineshape averaged over its sites. That treatment ignores relaxation between
 excitons, so it leaves out lifetime broadening.
 """
 
+import math
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,9 +17,15 @@ from numpy.typing import NDArray
 from .provenance import ResultWarning
 from .series import FloatArray
 from .spectral import SpectralDensity, fourier_integrals, thermal_weight
-from .units import HBAR, thermal_energy
+from .units import HBAR, nyquist_energy, thermal_energy
 
 _LARGEST_REMAINDER = 1e-3
+_LINE_WIDTHS = 5.0
+"""Half the range that a line needs, in units of its standard deviation.
+
+Less than 1% of a line then lies outside, even if it has a weak vibrational sideband
+that is much further from its centre than the rest.
+"""
 
 
 class LineshapeWarning(ResultWarning):
@@ -48,14 +55,22 @@ class Spectrum:
     absorption_error: FloatArray | None = None
     fluorescence_error: FloatArray | None = None
 
+    def __post_init__(self) -> None:
+        """Reject lines without a peak, which only come from invalid input."""
+        lines = (self.energy, self.absorption, self.fluorescence)
+        errors = (self.absorption_error, self.fluorescence_error)
+        if not all(v is None or np.isfinite(v).all() for v in (*lines, *errors)):
+            msg = "the spectrum has values that are not finite"
+            raise ValueError(msg)
+
 
 @dataclass(frozen=True)
 class TimeGrid:
     """Times used to transform a lineshape function into a spectrum.
 
     Attributes:
-        step: Time step in fs. Spectra cover pi*hbar/step on either side of the
-            transition.
+        step: Time step in fs. Spectra cover pi*hbar/step on either side of the mean
+            site energy, and a grid that does not cover every line is rejected.
         length: Total time in fs. It must be long enough for the lineshape function
             to decay, or the spectrum shows ripples.
         broadening: Extra Gaussian broadening (standard deviation) in cm^-1. It also
@@ -68,6 +83,17 @@ class TimeGrid:
     step: float = 1.0
     length: float = 2000.0
     broadening: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Reject times and widths that cannot give a spectrum."""
+        # NaN fails every comparison, so it is rejected as well.
+        ordered = 0.0 < self.step < self.length < math.inf
+        if not (ordered and 0.0 <= self.broadening < math.inf):
+            msg = (
+                "step must lie between 0 and length, and broadening be 0 or more; "
+                "none of them can be infinite"
+            )
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)
@@ -90,7 +116,7 @@ class DisorderSampling:
         if self.samples < 2:  # noqa: PLR2004
             msg = f"at least 2 samples are needed, got {self.samples}"
             raise ValueError(msg)
-        if not all(width >= 0.0 for width in self.widths):
+        if not all(0.0 <= width < math.inf for width in self.widths):
             msg = f"widths of the disorder must be zero or more, got {self.widths}"
             raise ValueError(msg)
 
@@ -168,6 +194,7 @@ def exciton_spectrum(
     system = _System(densities, temperature, dipoles, grid or TimeGrid())
     system.check(hamiltonian)
     centre = float(np.trace(hamiltonian)) / len(hamiltonian)
+    system.check_range(hamiltonian, centre)
     absorbed, emitted = system.signals(hamiltonian, centre)
     offset, absorption = _transform(absorbed, system.grid.step)
     _, fluorescence = _transform(emitted, system.grid.step)
@@ -206,11 +233,13 @@ def disordered_spectrum(  # noqa: PLR0913
     system.check(hamiltonian)
     centre = float(np.trace(hamiltonian)) / len(hamiltonian)
     samples = disorder.samples
+    disordered = hamiltonian + disorder.offsets()[:, None] * np.eye(len(hamiltonian))
+    system.check_range(disordered, centre)
     mean = np.zeros((2, 4 * system.times.size))
     square = np.zeros_like(mean)
     energy: FloatArray = np.zeros(mean.shape[1])
-    for offset in disorder.offsets():
-        signals = system.signals(hamiltonian + np.diag(offset), centre)
+    for sample in disordered:
+        signals = system.signals(sample, centre)
         lines = [_transform(signal, system.grid.step) for signal in signals]
         energy = centre + lines[0][0]
         values = np.array([line for _, line in lines])
@@ -240,6 +269,9 @@ class _System:
             [lineshape_function(d, temperature, self.times) for d in densities]
         )
         self.damping = 0.5 * (grid.broadening * self.times / HBAR) ** 2
+        self.variances = np.array(
+            [np.trapezoid(thermal_weight(d, self.thermal), d.energy) for d in densities]
+        )
 
     def check(self, hamiltonian: FloatArray) -> None:
         """Reject a Hamiltonian that does not fit the sites, and warn of ripples."""
@@ -247,6 +279,9 @@ class _System:
         if hamiltonian.shape != (sites, sites) or self.dipoles.shape != (sites, 3):
             shape = f"{sites}x{sites}"
             msg = f"{sites} sites need a {shape} Hamiltonian and {sites}x3 dipoles"
+            raise ValueError(msg)
+        if not (np.isfinite(hamiltonian).all() and np.isfinite(self.dipoles).all()):
+            msg = "the Hamiltonian and the dipoles must be finite"
             raise ValueError(msg)
         if not np.allclose(hamiltonian, hamiltonian.T):
             msg = "the Hamiltonian must be symmetric"
@@ -259,6 +294,35 @@ class _System:
                 "which causes ripples; use a longer time grid or more broadening"
             )
             warnings.warn(msg, LineshapeWarning, stacklevel=3)
+
+    def check_range(self, hamiltonians: FloatArray, centre: float) -> None:
+        """Reject a time step that is too long for the lines of any Hamiltonian.
+
+        The transform of a sampled signal repeats itself every 2*pi*hbar/step. A line
+        outside this range would appear at a wrong energy inside it.
+
+        Args:
+            hamiltonians: One or more Hamiltonians, along the first axes.
+            centre: Energy in cm^-1 at the centre of the range.
+        """
+        energies, states = np.linalg.eigh(hamiltonians)
+        overlap = np.swapaxes(states, -1, -2) ** 4
+        absorbed = energies - centre
+        emitted = absorbed - 2.0 * (overlap @ self.lams)
+        variances = overlap @ self.variances + self.grid.broadening**2
+        # Noise in a spectral density can make a very small variance negative.
+        margin = _LINE_WIDTHS * np.sqrt(np.maximum(variances, 0.0))
+        reach = float(np.max(np.maximum(abs(absorbed), abs(emitted)) + margin))
+        covered = nyquist_energy(self.grid.step)
+        if reach > covered:
+            # Rounding down makes sure that the suggested step passes this check.
+            longest = math.floor(100.0 * math.pi * HBAR / reach) / 100.0
+            msg = (
+                f"the lines reach {reach:.0f} cm^-1 from the mean site energy, but "
+                f"steps of {self.grid.step:g} fs only cover {covered:.0f} cm^-1; use "
+                f"steps of at most {longest:g} fs"
+            )
+            raise ValueError(msg)
 
     def signals(
         self, hamiltonian: FloatArray, centre: float

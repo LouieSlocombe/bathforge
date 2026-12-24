@@ -166,9 +166,8 @@ class SpectraConfig:
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
         _check_finite(self)
-        if not 0.0 < self.step < self.length or self.broadening < 0.0:
-            msg = "step must lie between 0 and length, and broadening be 0 or more"
-            raise ValueError(msg)
+        # Creating the grid checks its settings.
+        _ = self.grid
         if self.samples and self.hamiltonian is None:
             msg = "samples need a hamiltonian; use broadening for single sites"
             raise ValueError(msg)

@@ -154,6 +154,9 @@ broadening = 50.0    # cm⁻¹
 # seed = 1
 ```
 
+The spectra cover πħ/`step` on either side of the mean site energy, or 16,678 cm⁻¹ for
+the default step of 1 fs. A step that is too long for a line is rejected.
+
 Write a coupled system's Hamiltonian from Python with `bathforge.hamiltonian`.
 The saved lineshapes leave out the frequency prefactors of absorption and emission.
 

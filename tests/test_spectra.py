@@ -1,6 +1,7 @@
 """Tests for quantum correlation functions and optical spectra."""
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -10,13 +11,14 @@ from bathforge.series import FloatArray
 from bathforge.spectra import (
     DisorderSampling,
     LineshapeWarning,
+    Spectrum,
     TimeGrid,
     disordered_spectrum,
     exciton_spectrum,
     lineshape_function,
     spectrum,
 )
-from bathforge.spectral import quantum_correlation
+from bathforge.spectral import SpectralDensity, quantum_correlation
 from bathforge.units import BOLTZMANN, HBAR
 
 GRID = np.arange(0.0, 6000.0, 2.0)
@@ -155,12 +157,62 @@ def test_a_short_time_grid_gives_a_warning() -> None:
         spectrum(BATH, 300.0, 12500.0, TimeGrid(1.0, 50.0))
 
 
+def test_steps_that_are_too_long_for_a_line_are_rejected() -> None:
+    none = SpectralDensity(np.array([0.0, 1.0]), np.zeros(2), 0.0)
+    energies, dipoles = np.array([12000.0, 16000.0]), np.eye(2, 3)
+
+    def errors_of_peaks(step: float) -> FloatArray:
+        result = exciton_spectrum(
+            [none, none], 300.0, np.diag(energies), dipoles, TimeGrid(step, 2e3, 50.0)
+        )
+        lower = result.energy < 14000.0
+        peaks = [np.where(half, result.absorption, 0.0) for half in (lower, ~lower)]
+        return result.energy[np.argmax(peaks, axis=1)] - energies
+
+    assert np.abs(errors_of_peaks(1.0)).max() < 3.0
+    # Steps of 10 fs cover 1668 cm^-1, and would put both lines near 13000 cm^-1.
+    with pytest.raises(ValueError, match=r"reach 2250 .* only cover 1668") as error:
+        errors_of_peaks(10.0)
+    [longest] = re.findall(r"at most ([\d.]+) fs", str(error.value))
+    assert np.abs(errors_of_peaks(float(longest))).max() < 3.0
+
+
+def test_the_range_includes_emission_and_disorder() -> None:
+    # At 10 K the bath is slow, so absorption is narrow and emission far below it.
+    heavy = evaluate([DrudeLorentz(1000.0, 1.0)], np.arange(0.0, 3000.0, 0.1))
+    with pytest.raises(ValueError, match=r"reach 2\d\d\d cm\^-1 .* cover 1668"):
+        spectrum(heavy, 10.0, 12500.0, TimeGrid(10.0, 2000.0))
+
+    system = ([BATH], 300.0, np.array([[12500.0]]), np.eye(1, 3))
+    grid = TimeGrid(8.0, 2000.0)
+    assert exciton_spectrum(*system, grid).energy.min() < 12500.0 - 2000.0
+    with pytest.raises(ValueError, match="only cover 2085"):
+        disordered_spectrum(*system, DisorderSampling((400.0,), 100, 1), grid=grid)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, -1.0])
+def test_unusable_time_grids_are_rejected(value: float) -> None:
+    assert TimeGrid(broadening=0.0).broadening == 0.0
+    for name in ("step", "length", "broadening"):
+        with pytest.raises(ValueError, match="step must lie between 0 and length"):
+            TimeGrid(**{name: value})
+    with pytest.raises(ValueError, match="zero or more"):
+        DisorderSampling((1.0, value), 5, 0)
+
+
+def test_values_that_are_not_finite_are_rejected() -> None:
+    with pytest.raises(ValueError, match="dipoles must be finite"):
+        spectrum(BATH, 300.0, math.nan)
+    with pytest.raises(ValueError, match="dipoles must be finite"):
+        exciton_spectrum([BATH], 300.0, np.eye(1), np.array([[1.0, math.inf, 0.0]]))
+    with pytest.raises(ValueError, match="spectrum has values that are not finite"):
+        Spectrum(np.arange(2.0), np.array([1.0, math.nan]), np.ones(2))
+
+
 def test_inconsistent_sites_are_rejected() -> None:
     dipoles = np.ones((2, 3))
     with pytest.raises(ValueError, match="at least 2 samples"):
         DisorderSampling((1.0,), 1, 0)
-    with pytest.raises(ValueError, match="zero or more"):
-        DisorderSampling((-1.0,), 5, 0)
     with pytest.raises(ValueError, match="as many widths"):
         disordered_spectrum(
             [BATH, BATH], 300.0, np.eye(2), dipoles, DisorderSampling((1.0,), 5, 0)

@@ -20,6 +20,7 @@ FMO complex, because it makes J(w) nearly independent of temperature. They cauti
 that this could be accidental or reflect unconverged dynamics.
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -97,6 +98,9 @@ class SpectralDensity:
             raise ValueError(msg)
         if not np.isfinite(self.energy).all() or (np.diff(self.energy) <= 0.0).any():
             msg = "the energy grid must be finite and strictly increasing"
+            raise ValueError(msg)
+        if not (np.isfinite(self.values).all() and math.isfinite(self.slope)):
+            msg = "the values and the slope of J must be finite"
             raise ValueError(msg)
 
     @property

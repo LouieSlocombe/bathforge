@@ -2,7 +2,8 @@
 
 import math
 import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,17 @@ _COUPLED = "coupled"
 def _result_files(sites: Iterable[str]) -> list[str]:
     """List the data and metadata files in site order, preserving dotted names."""
     return [f"{name}{suffix}" for name in sites for suffix in (".csv", ".json")]
+
+
+@contextmanager
+def _recorded(name: str) -> Iterator[list[str]]:
+    """Collect the warnings about one result, and start any error with its name."""
+    try:
+        with recorded_warnings() as messages:
+            yield messages
+    except ValueError as error:
+        msg = f"{name}: {error}"
+        raise ValueError(msg) from error
 
 
 def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str, Bath]:
@@ -91,7 +103,7 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
             for name in pair:
                 correlations[name].append(message)
     for name, series in sites.items():
-        with recorded_warnings() as messages:
+        with _recorded(name) as messages:
             bath = _analyse_site(series, config, metadata, snapshots.get(name))
         messages.extend(correlations[name])
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
@@ -156,13 +168,13 @@ def run_spectra(
     spectra, records = {}, {}
     for site, bath in baths.items():
         vertical = bath.metadata["mean_gap"]
-        with recorded_warnings() as messages:
+        with _recorded(site) as messages:
             spectra[site] = spectrum(bath.density, bath.temperature, vertical, grid)
         records[site] = {**metadata, "vertical": vertical, "warnings": messages}
     if config.hamiltonian is not None:
         hamiltonian = read_hamiltonian(config.hamiltonian)
         disorder = _disorder(config, baths) if config.samples else None
-        with recorded_warnings() as messages:
+        with _recorded(_COUPLED) as messages:
             spectra[_COUPLED] = _coupled(hamiltonian, baths, disorder, grid)
         records[_COUPLED] = {
             **metadata,

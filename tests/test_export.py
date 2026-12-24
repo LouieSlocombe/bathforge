@@ -162,6 +162,17 @@ def test_wrong_bath_columns_are_explained(
         read_bath(tmp_path / "bath")
 
 
+def test_a_bath_with_missing_values_is_rejected(tmp_path: Path) -> None:
+    stem = tmp_path / "bath"
+    csv, _ = write_bath(Bath(evaluate(TERMS, GRID), 77.0), stem)
+    rows = csv.read_text().splitlines()
+    energy, _, error = rows[5].split(",")
+    rows[5] = f"{energy},nan,{error}"
+    csv.write_text("\n".join(rows))
+    with pytest.raises(ValueError, match=r"bath does not hold .* J must be finite"):
+        read_bath(stem)
+
+
 def test_incomplete_bath_description_names_the_missing_field(tmp_path: Path) -> None:
     stem = tmp_path / "bath"
     _, path = write_bath(Bath(evaluate(TERMS, GRID), 77.0), stem)

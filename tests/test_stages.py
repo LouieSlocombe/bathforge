@@ -146,6 +146,15 @@ def test_mistakes_are_explained(
     assert not (config.parent / "spectra").exists()
 
 
+def test_a_step_too_long_for_a_line_names_the_site(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.write_text(config.read_text().replace("step = 2.0", "step = 30.0"))
+    assert main(["spectra", str(config)]) == 1
+    assert "error: P: the lines reach" in capsys.readouterr().err
+    assert not (config.parent / "spectra").exists()
+
+
 def test_unsuitable_baths_are_explained(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
