@@ -1,6 +1,8 @@
 """Tests for error estimates and convergence checks."""
 
 import math
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,9 +20,10 @@ from bathforge.analysis import (
     fit_errors,
     mean_error,
 )
-from bathforge.models import FitWarning, fit, fit_quietly
+from bathforge.fluctuations import lagged_products
+from bathforge.models import Fit, FitWarning, fit, fit_quietly
 from bathforge.series import FloatArray, GapSeries
-from bathforge.spectral import autocorrelation, lagged_products
+from bathforge.spectral import Correlation, autocorrelation
 from bathforge.units import BOLTZMANN, HBAR
 
 THERMAL = BOLTZMANN * 300.0
@@ -150,6 +153,55 @@ def test_comparing_fits_finds_the_number_of_terms() -> None:
         compare_fits(GapSeries((gap,), TIMESTEP), settings, [(1, 0)])
 
 
+def pooled(trajectories: Sequence[Sequence[FloatArray]], lags: int) -> FloatArray:
+    """Return C(t) from pairs within segments, about the mean of each trajectory."""
+    products, pairs = np.zeros(lags + 1), np.zeros(lags + 1)
+    for segments in trajectories:
+        mean = np.nanmean(np.concatenate(segments))
+        for x in segments:
+            for lag in range(lags + 1):
+                terms = (x[: x.size - lag] - mean) * (x[lag:] - mean)
+                products[lag] += np.nansum(terms)
+                pairs[lag] += np.count_nonzero(~np.isnan(terms))
+    return products / pairs
+
+
+@pytest.mark.parametrize("missing", ["none", "in a row", "scattered"])
+def test_data_left_out_do_not_reach_the_fit(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    rng = np.random.default_rng(42)
+    a, b = rng.normal(size=1000), rng.normal(size=600)
+    if missing == "in a row":
+        a[650:680] = math.nan
+    elif missing == "scattered":
+        a[rng.choice(1000, 30, replace=False)] = math.nan
+    settings = Settings(300.0, max_lag=500.0)
+
+    def fitted() -> list[FloatArray]:
+        """Return every C(t) that is fitted: five folds, then all the data."""
+        seen = []
+
+        def capture(correlation: Correlation, *options: Any) -> Fit:
+            seen.append(correlation.values)
+            return fit_quietly(correlation, *options)
+
+        monkeypatch.setattr("bathforge.analysis.fit_quietly", capture)
+        compare_fits(GapSeries((a, b), TIMESTEP), settings, [(1, 0)])
+        return seen
+
+    before = fitted()
+    if missing != "scattered":  # Those would be filled in.
+        # The eight blocks have 200 frames each, and the second fold leaves out two.
+        assert before[1] == pytest.approx(pooled([[a[:200], a[600:]], [b]], 100))
+        assert before[5] == pytest.approx(pooled([[a], [b]], 100))
+    # The fourth fold leaves out the end of one trajectory and the start of another.
+    a[800:] += 100.0
+    b[:200] = rng.normal(size=200)
+    changed = [bool((x != y).any()) for x, y in zip(before, fitted(), strict=True)]
+    assert changed == [True, True, True, False, True, True]
+
+
 def test_unconverged_results_give_a_warning() -> None:
     [gap] = drude_gaps(np.random.default_rng(13), frames=2000)
     series, settings = GapSeries((gap,), TIMESTEP), Settings(300.0, max_lag=1000.0)
@@ -160,24 +212,25 @@ def test_unconverged_results_give_a_warning() -> None:
         convergence(series, settings, fractions=[], strides=[50, 40])
 
 
-def test_a_few_missing_frames_change_little() -> None:
+@pytest.mark.parametrize("vibrations", [0, 1])
+def test_missing_frames_change_results_by_less_than_their_errors(
+    vibrations: int,
+) -> None:
     settings = Settings(300.0, max_lag=1000.0)
     rng = np.random.default_rng(19)
     gaps = drude_gaps(rng, frames=12000, replicas=2)
+    for _ in range(vibrations):
+        gaps = tuple(gap + vibration_gap(rng, 12000) for gap in gaps)
     full = estimate(GapSeries(gaps, TIMESTEP), settings)
     damaged = [np.where(rng.random(12000) < 0.01, math.nan, gap) for gap in gaps]
     series = GapSeries(tuple(damaged), TIMESTEP)
     assert 150 < series.missing < 350
     result = estimate(series, settings)
+    # This includes high frequencies, where J and its error are very small.
     change = np.abs(result.density.values - full.density.values)
-    bath = full.density.energy < 500.0
-    assert (change <= full.error)[bath].all()
-    # Beyond the bath, J is noise. Some points there change by up to twice their
-    # error, because missing pairs add a little noise at every frequency.
-    ratio = change[1:] / result.error[1:]
-    assert np.sqrt(np.mean(ratio**2)) < 0.8
+    assert (change <= full.error).all()
     lams = [e.density.reorganisation_energy for e in (full, result)]
-    assert abs(lams[0] - lams[1]) < full.reorganisation_error
+    assert abs(lams[0] - lams[1]) < 0.1 * full.reorganisation_error
     assert result.reorganisation_error == pytest.approx(
         full.reorganisation_error, rel=0.1
     )
@@ -222,6 +275,19 @@ def test_convergence_improves_with_more_data() -> None:
     assert points[0].difference > points[2].difference > 0.0
     assert points[4].difference > points[3].difference
     assert points[3].difference < 0.1
+
+
+def test_a_gap_that_never_changes_has_no_bath() -> None:
+    # The mean of these numbers differs from them by rounding.
+    gap = np.full(2000, 12500.1)
+    assert gap.mean() != gap[0]
+    gap[7] = math.nan
+    series, settings = GapSeries((gap,), TIMESTEP), Settings(300.0, max_lag=500.0)
+    result = estimate(series, settings)
+    assert result.density.reorganisation_energy == 0.0
+    assert result.reorganisation_error == 0.0
+    points = convergence(series, settings, fractions=[0.5, 0.75], strides=[2, 4])
+    assert [point.difference for point in points] == [0.0] * 4
 
 
 def test_discarding_the_start_removes_a_drift() -> None:

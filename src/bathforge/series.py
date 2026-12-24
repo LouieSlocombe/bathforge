@@ -1,16 +1,26 @@
 """Energy-gap time series and how to read them from files."""
 
 import dataclasses
+import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import chain
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
-from .frames import EVEN, FrameData, frame_spacing, is_frame_file, read_frames
+from .fluctuations import Fluctuation, fill_missing
+from .frames import (
+    EVEN,
+    FrameData,
+    frame_spacing,
+    frames_before,
+    is_frame_file,
+    read_frames,
+)
 from .units import energy_factor, time_factor
 
 FloatArray = NDArray[np.floating]
@@ -52,11 +62,16 @@ class GapSeries:
             msg = "each trajectory needs one name"
             raise ValueError(msg)
         for index, replica in enumerate(self.replicas):
-            if replica.ndim != 1 or np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
-                msg = f"trajectory {index} must be one-dimensional with 2+ frames"
+            known = self.trajectories
+            name = known[index] if known else f"trajectory {index}"
+            if replica.ndim != 1:
+                msg = f"{name} must be one-dimensional"
+                raise ValueError(msg)
+            if np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
+                msg = f"{name} needs an energy in {_MIN_FRAMES}+ frames"
                 raise ValueError(msg)
             if np.isinf(replica).any():
-                msg = f"trajectory {index} contains infinite energies"
+                msg = f"{name} contains infinite energies"
                 raise ValueError(msg)
 
     @classmethod
@@ -87,6 +102,11 @@ class GapSeries:
         """Number of frames without an energy."""
         return sum(int(np.isnan(replica).sum()) for replica in self.replicas)
 
+    @cached_property
+    def fluctuations(self) -> tuple[Fluctuation, ...]:
+        """Deviation of each trajectory from its mean, with missing frames filled in."""
+        return fill_missing(self.replicas)
+
     @property
     def shortest(self) -> int:
         """Number of frames in the shortest trajectory."""
@@ -102,10 +122,7 @@ class GapSeries:
 
     def without_start(self, time: float) -> GapSeries:
         """Return every trajectory without its first ``time`` fs."""
-        if not (math.isfinite(time) and time >= 0.0):
-            msg = f"the time to discard must be zero or more, got {time}"
-            raise ValueError(msg)
-        frames = math.ceil(time / self.timestep)
+        frames = frames_before(time, self.timestep)
         if frames > self.shortest - _MIN_FRAMES:
             longest = (self.shortest - _MIN_FRAMES) * self.timestep
             msg = f"at most {longest:g} fs of the shortest trajectory can be discarded"
@@ -147,7 +164,8 @@ def read_gaps(
     amount is an error, because it cannot be an energy.
 
     Args:
-        paths: Files with the same sites.
+        paths: Files with the same sites. Each trajectory must be listed only once,
+            because repeated data would make every standard error too small.
         timestep: Time between frames in fs. HDF5 files do not need it, but are
             checked against it if it is given.
         unit: Energy unit used in the tables.
@@ -177,17 +195,30 @@ def read_gaps(
         trajectories.append((str(path), names, data))
     trajectories += [_stored_gaps(data, timestep) for data in stored]
     first, names, _ = trajectories[0]
-    for label, other, _ in trajectories:
+    known: dict[bytes, str] = {}
+    for label, other, data in trajectories:
         if other != names:
             msg = f"{label} has sites {other}, but {first} has {names}"
             raise ValueError(msg)
+        # Comparing the energies also finds links to a file and copies of it.
+        checksum = hashlib.sha256(data.tobytes()).digest()
+        if checksum in known:
+            msg = (
+                f"{known[checksum]} and {label} hold the same energies; each "
+                "trajectory can be listed only once"
+            )
+            raise ValueError(msg)
+        known[checksum] = label
     labels = tuple(label for label, _, _ in trajectories)
-    return {
-        name: GapSeries(
-            tuple(data[:, i] for _, _, data in trajectories), timestep, labels
-        )
-        for i, name in enumerate(names)
-    }
+    sites = {}
+    for i, name in enumerate(names):
+        replicas = tuple(data[:, i] for _, _, data in trajectories)
+        try:
+            sites[name] = GapSeries(replicas, timestep, labels)
+        except ValueError as error:
+            msg = f"site {name}: {error}"
+            raise ValueError(msg) from error
+    return sites
 
 
 def _stored_gaps(data: FrameData, timestep: float) -> tuple[str, list[str], FloatArray]:

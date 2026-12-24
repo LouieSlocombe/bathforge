@@ -96,6 +96,20 @@ def test_results_are_not_overwritten_by_accident(
     assert "already holds results" in capsys.readouterr().err
 
 
+def test_a_trajectory_with_the_name_of_a_site_is_kept(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = (config.parent / "run1.csv").rename(config.parent / "A.csv")
+    before = source.read_bytes()
+    text = config.read_text().replace("run1.csv", "A.csv")
+    config.write_text(text.replace('output = "results"', 'output = "."'))
+    for extra in ([], ["--overwrite"]):
+        assert main(["analyse", str(config), *extra]) == 1
+        assert "A.csv is an input" in capsys.readouterr().err
+    assert source.read_bytes() == before
+    assert not (config.parent / "manifest.txt").exists()
+
+
 def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
     assert main(["analyse", str(config)]) == 0
     output = config.parent / "results"
@@ -226,6 +240,39 @@ def test_one_site_needs_no_correlations(config: Path) -> None:
     assert not (config.parent / "results" / "correlations.json").exists()
 
 
+def test_modes_keep_a_vibration_narrower_than_the_grid(config: Path) -> None:
+    time = 5.0 * np.arange(6000)
+    gaps = 12500.0 + 200.0 * np.cos(740.0 * time / HBAR)
+    np.savetxt(config.parent / "run1.csv", gaps, header="A", comments="")
+    text = config.read_text().replace(', "run2.csv"', "")
+    config.write_text(text.replace("modes = 4", "modes = 50"))
+    assert main(["analyse", str(config)]) == 0
+    bath = read_bath(config.parent / "results" / "A")
+    assert bath.fit is not None
+    assert bath.fit.brownian[0].width < 0.01 * bath.density.energy[1]
+    assert bath.modes is not None
+    assert bath.modes.reorganisation.sum() == pytest.approx(
+        bath.fit.reorganisation_energy, rel=0.01
+    )
+    assert bath.modes.cutoff == pytest.approx(np.pi * HBAR / 5.0)
+
+
+def test_modes_that_lose_part_of_the_bath_are_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A width of 800 cm^-1 is a relaxation time of 6.6 fs, little more than a frame.
+    noise = np.random.default_rng(5).normal(size=6000) * np.sqrt(1.0 - 0.47**2)
+    for frame in range(1, noise.size):
+        noise[frame] += 0.47 * noise[frame - 1]
+    np.savetxt(config.parent / "run1.csv", noise, header="A", comments="")
+    text = config.read_text().replace(', "run2.csv"', "")
+    config.write_text(text.replace("brownian = 1", "drude = 1"))
+    assert main(["analyse", str(config)]) == 0
+    assert "warning: A: the modes leave out 14%" in capsys.readouterr().err
+    [warning] = read_bath(config.parent / "results" / "A").metadata["warnings"]
+    assert "above their cutoff of 3336 cm^-1" in warning
+
+
 def test_a_poor_fit_is_reported(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -234,8 +281,10 @@ def test_a_poor_fit_is_reported(
     shown = capsys.readouterr()
     assert "    fit: " in shown.out
     assert "bathforge: warning: A: the fit misses C(t) by" in shown.err
-    [warning] = read_bath(config.parent / "results" / "B").metadata["warnings"]
-    assert "try other numbers of terms" in warning
+    # One broad term for a vibration also reaches beyond the cutoff of the modes.
+    fit, modes = read_bath(config.parent / "results" / "B").metadata["warnings"]
+    assert "try other numbers of terms" in fit
+    assert "the modes leave out 21%" in modes
 
 
 def test_missing_frames_are_reported(
@@ -253,6 +302,45 @@ def test_missing_frames_are_reported(
     config.write_text(config.read_text() + "max_missing = 0.0\n")
     assert main(["analyse", str(config), "--overwrite"]) == 1
     assert "1 of 12000 frames have no energy" in capsys.readouterr().err
+
+
+def test_a_constant_site_is_analysed_with_the_others(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        values = np.loadtxt(path, skiprows=1)
+        values[:, 1] = 12500.1
+        np.savetxt(path, values, header="A B", comments="")
+    text = config.read_text().replace("brownian = 1\nmodes = 4\n", "")
+    config.write_text(text + "fractions = [0.75]\nstrides = [2]\n")
+    assert main(["analyse", str(config)]) == 0
+    shown = capsys.readouterr()
+    assert "B  0.0 +/- 0.0\n" in shown.out
+    assert shown.out.count("0.0, J differs by 0%") == 2
+    assert shown.err == ""
+    shared = json.loads((config.parent / "results" / "correlations.json").read_text())
+    assert shared["coefficients"][0][1] == shared["errors"][0][1] == 0.0
+
+
+def test_too_few_energies_name_the_site(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshots = config.parent / "snapshots.csv"
+    config.write_text(
+        config.read_text() + 'snapshots = ["snapshots.csv"]\nsnapshot_spacing = 1e5\n'
+    )
+    values = np.random.default_rng(2).normal(12500.0, 100.0, (40, 2))
+    for kept, message in (
+        (2, "error: B: 38 of 40 snapshots have no energy"),
+        (0, "snapshots.csv needs an energy in 2+ frames"),
+    ):
+        values[kept:, 1] = np.nan
+        np.savetxt(snapshots, values, header="A B", comments="")
+        assert main(["analyse", str(config)]) == 1
+        assert message in (shown := capsys.readouterr().err)
+        assert "B: " in shown
+        assert not (config.parent / "results").exists()
 
 
 def test_the_discarded_time_is_recorded(config: Path) -> None:

@@ -3,17 +3,19 @@
 import json
 import math
 import os
-import tomllib
 from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
+from ._files import read_toml
 from .analysis import Settings
 from .frames import is_frame_file
 from .spectra import DisorderSampling, TimeGrid
 
 _ROUNDING = 1e-9
 """Relative rounding error allowed when one time must be a multiple of another."""
+_LARGEST_SEED = 2**31 - 1
+"""Largest seed that OpenMM accepts."""
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,8 @@ class AnalysisConfig:
         window: Damping of C(t): ``none``, ``gaussian`` or ``hann``.
         correction: Quantum correction: ``harmonic`` or ``standard``.
         highest_mode: Highest vibration in the simulation, in cm^-1.
-        max_missing: Largest fraction of the frames of a site that may be ``nan``.
+        max_missing: Largest fraction of the frames of a site that may be ``nan``. It
+            holds for the snapshots as well.
         fractions: Fractions of each trajectory to repeat the analysis with, as a
             check of convergence. None by default.
         strides: Frame spacings to repeat the analysis with, as multiples of
@@ -46,10 +49,13 @@ class AnalysisConfig:
             units and method as ``files``. See `bathforge.disorder`.
         snapshot_spacing: Time between the frames of ``snapshots`` in fs, needed under
             the same conditions as ``timestep``.
+        couplings: HDF5 files with a transition dipole and couplings for each frame, to
+            build the Hamiltonian of the sites. By default, any trajectories in
+            ``files`` that hold both.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
-            least one term.
+            least one term. See `bathforge.models.discretise_fit`.
     """
 
     files: tuple[Path, ...]
@@ -69,6 +75,7 @@ class AnalysisConfig:
     strides: tuple[int, ...] = ()
     snapshots: tuple[Path, ...] = ()
     snapshot_spacing: float | None = None
+    couplings: tuple[Path, ...] = ()
     drude: int = 0
     brownian: int = 0
     modes: int = 0
@@ -81,6 +88,9 @@ class AnalysisConfig:
             raise ValueError(msg)
         if not self.snapshots and self.snapshot_spacing is not None:
             msg = "snapshot_spacing needs snapshots"
+            raise ValueError(msg)
+        if others := [path for path in self.couplings if not is_frame_file(path)]:
+            msg = f"couplings must be HDF5 files, got {others[0].name}"
             raise ValueError(msg)
         self._check_tables()
         if any(not 0.0 < fraction < 1.0 for fraction in self.fractions):
@@ -164,9 +174,8 @@ class SpectraConfig:
     def __post_init__(self) -> None:
         """Reject combinations that cannot work before any work is done."""
         _check_finite(self)
-        if not 0.0 < self.step < self.length or self.broadening < 0.0:
-            msg = "step must lie between 0 and length, and broadening be 0 or more"
-            raise ValueError(msg)
+        # Creating the grid checks its settings.
+        _ = self.grid
         if self.samples and self.hamiltonian is None:
             msg = "samples need a hamiltonian; use broadening for single sites"
             raise ValueError(msg)
@@ -188,7 +197,8 @@ class DynamicsConfig:
 
     Attributes:
         system: OpenMM system as an XML file, without a barostat.
-        structure: PDB or mmCIF file with the atoms, positions and periodic box.
+        structure: PDB or mmCIF file with the atoms and positions. A periodic system
+            also needs its box here.
         output: Directory for the results.
         temperature: Temperature in K.
         duration: Length of the production run.
@@ -197,13 +207,14 @@ class DynamicsConfig:
             this much.
         timestep: Integration step.
         friction: Friction of the thermostat in 1/ps.
-        pressure: Pressure in bar, or 0 for a fixed volume.
+        pressure: Pressure in bar, or 0 for a fixed volume. A system that is not
+            periodic needs 0.
         restraints: Force constant in kJ/mol/nm^2 for each stage of the equilibration.
             They hold every heavy atom outside water and ions near its first position.
         stage_time: Length of each stage of the equilibration.
         starts: Number of structures to save as starting points for other runs. They
             are spread evenly over the production run.
-        seed: Seed of the random numbers, 1 or more.
+        seed: Seed of the random numbers, from 1 to 2147483647.
         platform: OpenMM platform; by default the fastest.
     """
 
@@ -233,6 +244,9 @@ class DynamicsConfig:
                 raise ValueError(msg)
         if min(self.friction, self.pressure, self.starts, *self.restraints) < 0.0:
             msg = "friction, pressure, starts and restraints cannot be negative"
+            raise ValueError(msg)
+        if self.seed > _LARGEST_SEED:
+            msg = f"seed must be at most {_LARGEST_SEED}"
             raise ValueError(msg)
         # Validate the integration intervals even when no starts are requested.
         _ = self.steps_per_frame, self.steps_per_stage
@@ -292,7 +306,7 @@ def _check_finite(config: StageConfig) -> None:
             raise ValueError(msg)
 
 
-def _table_name(kind: type) -> str:
+def table_name(kind: type) -> str:
     """Return the TOML table for a configuration class."""
     return next(name for name, cls in _TABLES.items() if issubclass(kind, cls))
 
@@ -320,7 +334,7 @@ def load_dynamics_config(path: str | Path) -> DynamicsConfig:
 
 def dump_config(config: StageConfig) -> str:
     """Return a TOML file that reproduces ``config``, with absolute paths."""
-    lines = [f"[{_table_name(type(config))}]"]
+    lines = [f"[{table_name(type(config))}]"]
     for item in fields(config):
         value = getattr(config, item.name)
         if value is None:
@@ -333,22 +347,22 @@ def dump_config(config: StageConfig) -> str:
 
 def _load[Config: StageConfig](path: Path, kind: type[Config]) -> Config:
     """Read one table of a configuration file, and check the others as well."""
-    try:
-        with path.open("rb") as file:
-            document = tomllib.load(file)
-    except tomllib.TOMLDecodeError as error:
-        msg = f"{path} is not valid TOML: {error}"
-        raise ValueError(msg) from error
+    document = read_toml(path)
     if unknown := [name for name in document if name not in _TABLES]:
         msg = f"{path} has an unknown table or setting: {', '.join(unknown)}"
         raise ValueError(msg)
     requested = None
+    outputs: dict[Path, str] = {}
     for name, table in document.items():
         config = _read_table(path, name, table)
+        # Every stage keeps a record of the files in its own directory.
+        if (other := outputs.setdefault(config.output.resolve(), name)) != name:
+            msg = f"{path}: [{name}] needs a different directory from [{other}]"
+            raise ValueError(msg)
         if isinstance(config, kind):
             requested = config
     if requested is None:
-        msg = f"{path} has no [{_table_name(kind)}] table"
+        msg = f"{path} has no [{table_name(kind)}] table"
         raise ValueError(msg)
     return requested
 

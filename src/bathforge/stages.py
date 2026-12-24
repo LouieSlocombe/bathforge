@@ -1,22 +1,28 @@
 """The stages of a bathforge run, as called by the command line."""
 
-import json
-import math
 import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from ._files import json_text
 from .analysis import convergence, estimate, fit_errors, mean_error
 from .config import AnalysisConfig, SpectraConfig
 from .correlations import SiteCorrelations, correlate_sites
 from .disorder import slow_disorder
 from .export import Bath, read_bath, write_bath, write_spectrum
-from .hamiltonian import ExcitonHamiltonian, read_hamiltonian
-from .models import discretise, evaluate, fit
+from .frames import FrameData, frames_before, is_frame_file, read_frames
+from .hamiltonian import (
+    ExcitonHamiltonian,
+    hamiltonian_from_frames,
+    read_hamiltonian,
+    write_hamiltonian,
+)
+from .models import discretise_fit, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
-from .results import SAFE_NAME, analysis_sites, check_free, staged_output
+from .results import SAFE_NAME, Output, analysis_sites
 from .series import GapSeries, read_gaps
 from .spectra import (
     DisorderSampling,
@@ -27,14 +33,28 @@ from .spectra import (
     spectrum,
 )
 from .spectral import autocorrelation, lag_count
+from .units import nyquist_energy
 
-_CORRELATIONS = "correlations"
+HAMILTONIAN = "hamiltonian.json"
+"""File for the Hamiltonian, in the output directory of the analysis."""
+_CORRELATIONS = "correlations.json"
 _COUPLED = "coupled"
 
 
 def _result_files(sites: Iterable[str]) -> list[str]:
     """List the data and metadata files in site order, preserving dotted names."""
     return [f"{name}{suffix}" for name in sites for suffix in (".csv", ".json")]
+
+
+@contextmanager
+def _recorded(name: str) -> Iterator[list[str]]:
+    """Collect the warnings about one result, and start any error with its name."""
+    try:
+        with recorded_warnings() as messages:
+            yield messages
+    except ValueError as error:
+        msg = f"{name}: {error}"
+        raise ValueError(msg) from error
 
 
 def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str, Bath]:
@@ -44,8 +64,10 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     ``config.toml``, which repeats the run. Each JSON file records the software
     versions, the git commit of bathforge and a checksum of every input file. With two
     or more sites, ``correlations.json`` holds the correlation coefficients between
-    their fluctuations. ``manifest.txt`` lists the result files, so that a later run
-    with ``overwrite`` can remove those it does not replace.
+    their fluctuations. If the inputs hold transition dipoles and couplings,
+    ``hamiltonian.json`` holds the Hamiltonian of the sites. ``manifest.txt`` lists the
+    result files, so that a later run with ``overwrite`` can remove those it does not
+    replace.
 
     Args:
         config: What to analyse and how.
@@ -59,24 +81,19 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         ResultWarning: If a result may be unreliable. The messages are also saved in
             the JSON file of each site they concern.
     """
-    sites = _read(config, config.files, config.timestep)
-    snapshots = {}
-    if config.snapshots:
-        snapshots = _read(config, config.snapshots, config.snapshot_spacing)
-        if list(snapshots) != list(sites):
-            msg = f"snapshots have sites {list(snapshots)}, not {list(sites)}"
-            raise ValueError(msg)
-    if bad := [name for name in sites if not SAFE_NAME.fullmatch(name)]:
-        msg = f"site names must also work as file names, got {', '.join(bad)}"
-        raise ValueError(msg)
-    if _CORRELATIONS in sites:
-        msg = f"a site cannot be called {_CORRELATIONS}, the name of another file"
-        raise ValueError(msg)
-    check_free(config.output, overwrite)
-    metadata = provenance([*config.files, *config.snapshots])
+    sites, snapshots = _read_sites(config)
+    coupled = _read_couplings(config)
+    inputs = [*config.files, *config.snapshots, *config.couplings]
+    names = _result_files(sites)
+    if len(sites) > 1:
+        names.append(_CORRELATIONS)
+    if coupled:
+        names.append(HAMILTONIAN)
+    output = Output(config, names, inputs, overwrite)
+    output.check()
+    metadata = provenance(inputs)
     sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
-    names = _result_files(sites)
     shared = None
     correlations: dict[str, list[str]] = {name: [] for name in sites}
     if len(sites) > 1:
@@ -85,18 +102,29 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         for pair, message in shared.significant().items():
             for name in pair:
                 correlations[name].append(message)
-        names.append(f"{_CORRELATIONS}.json")
     for name, series in sites.items():
-        with recorded_warnings() as messages:
+        with _recorded(name) as messages:
             bath = _analyse_site(series, config, metadata, snapshots.get(name))
         messages.extend(correlations[name])
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
-    with staged_output(config, names) as output:
+    shown = {name: bath.metadata["warnings"] for name, bath in baths.items()}
+    hamiltonian = None
+    if coupled:
+        with _recorded("Hamiltonian") as messages:
+            hamiltonian = hamiltonian_from_frames(
+                baths, coupled, metadata, config.max_missing
+            )
+        description = {**hamiltonian.metadata, "warnings": messages}
+        hamiltonian = replace(hamiltonian, metadata=description)
+        shown["Hamiltonian"] = messages
+    with output.staged() as pending:
         if shared is not None:
-            _write_correlations(shared, output / f"{_CORRELATIONS}.json", metadata)
+            _write_correlations(shared, pending / _CORRELATIONS, metadata)
+        if hamiltonian is not None:
+            write_hamiltonian(hamiltonian, pending / HAMILTONIAN)
         for name, bath in baths.items():
-            write_bath(bath, output / name)
-    _show_warnings({name: bath.metadata["warnings"] for name, bath in baths.items()})
+            write_bath(bath, pending / name)
+    _show_warnings(shown)
     return baths
 
 
@@ -127,18 +155,22 @@ def run_spectra(
     Warns:
         ResultWarning: If a spectrum may be unreliable. The messages are also saved.
     """
-    if config.output.resolve() == config.baths.resolve():
-        msg = "spectra output must be a different directory from baths"
-        raise ValueError(msg)
     baths = read_baths(config.baths)
-    check_free(config.output, overwrite)
     for site, bath in baths.items():
-        if missing := {"mean_gap", "warnings"} - bath.metadata.keys():
-            msg = f"{site}.json lacks analysis metadata: {', '.join(sorted(missing))}"
+        needed = ("mean_gap", "warnings")
+        if missing := [key for key in needed if bath.metadata.get(key) is None]:
+            msg = f"{site}.json lacks analysis metadata: {', '.join(missing)}"
             raise ValueError(msg)
     inputs = [config.baths / name for name in _result_files(baths)]
+    names = list(baths)
     if config.hamiltonian is not None:
+        if _COUPLED in baths:
+            msg = f"a site cannot be called {_COUPLED}, the name of another file"
+            raise ValueError(msg)
         inputs.append(config.hamiltonian)
+        names.append(_COUPLED)
+    output = Output(config, _result_files(names), inputs, overwrite)
+    output.check()
     metadata = provenance(inputs)
     grid = config.grid
     metadata["settings"] = asdict(grid)
@@ -148,26 +180,24 @@ def run_spectra(
     spectra, records = {}, {}
     for site, bath in baths.items():
         vertical = bath.metadata["mean_gap"]
-        with recorded_warnings() as messages:
+        with _recorded(site) as messages:
             spectra[site] = spectrum(bath.density, bath.temperature, vertical, grid)
         records[site] = {**metadata, "vertical": vertical, "warnings": messages}
     if config.hamiltonian is not None:
-        if _COUPLED in baths:
-            msg = f"a site cannot be called {_COUPLED}, the name of another file"
-            raise ValueError(msg)
         hamiltonian = read_hamiltonian(config.hamiltonian)
         disorder = _disorder(config, baths) if config.samples else None
-        with recorded_warnings() as messages:
+        with _recorded(_COUPLED) as messages:
             spectra[_COUPLED] = _coupled(hamiltonian, baths, disorder, grid)
         records[_COUPLED] = {
             **metadata,
             "hamiltonian": hamiltonian.matrix.tolist(),
+            "hamiltonian_warnings": hamiltonian.metadata.get("warnings", []),
             "disorder": None if disorder is None else asdict(disorder),
             "warnings": messages,
         }
-    with staged_output(config, _result_files(spectra)) as output:
+    with output.staged() as pending:
         for name, result in spectra.items():
-            write_spectrum(result, output / name, records[name])
+            write_spectrum(result, pending / name, records[name])
     _show_warnings({name: record["warnings"] for name, record in records.items()})
     return spectra
 
@@ -198,7 +228,7 @@ def _coupled(
     grid: TimeGrid,
 ) -> Spectrum:
     """Compute the spectrum of coupled sites, with disorder if there is any."""
-    hamiltonian.check_sites(baths)
+    hamiltonian.check_baths(baths)
     if len(temperatures := {bath.temperature for bath in baths.values()}) > 1:
         msg = f"the baths have different temperatures: {sorted(temperatures)}"
         raise ValueError(msg)
@@ -223,6 +253,27 @@ def _show_warnings(messages: Mapping[str, Sequence[str]]) -> None:
         warnings.warn(f"{', '.join(concerned)}: {text}", ResultWarning, stacklevel=3)
 
 
+def _read_sites(
+    config: AnalysisConfig,
+) -> tuple[dict[str, GapSeries], dict[str, GapSeries]]:
+    """Read the energies and any snapshots of every site, and check the site names."""
+    sites = _read(config, config.files, config.timestep)
+    snapshots = {}
+    if config.snapshots:
+        snapshots = _read(config, config.snapshots, config.snapshot_spacing)
+        if list(snapshots) != list(sites):
+            msg = f"snapshots have sites {list(snapshots)}, not {list(sites)}"
+            raise ValueError(msg)
+    if bad := [name for name in sites if not SAFE_NAME.fullmatch(name)]:
+        msg = f"site names must also work as file names, got {', '.join(bad)}"
+        raise ValueError(msg)
+    others = {_CORRELATIONS, HAMILTONIAN}
+    if taken := [name for name in sites if f"{name}.json" in others]:
+        msg = f"a site cannot be called {taken[0]}, the name of another file"
+        raise ValueError(msg)
+    return sites, snapshots
+
+
 def _read(
     config: AnalysisConfig, files: Sequence[Path], timestep: float | None
 ) -> dict[str, GapSeries]:
@@ -230,6 +281,17 @@ def _read(
     # The configuration only lacks a unit when every file holds its own.
     unit = config.unit or "cm-1"
     return read_gaps(files, timestep, unit, config.time_column, config.time_unit)
+
+
+def _read_couplings(config: AnalysisConfig) -> list[FrameData]:
+    """Read the frames with dipoles and couplings, if there are any."""
+    if config.couplings:
+        frames = read_frames(config.couplings)
+    else:
+        needed = {"dipoles", "couplings"}
+        files = [path for path in config.files if is_frame_file(path)]
+        frames = [d for d in read_frames(files) if needed <= d.quantities.keys()]
+    return [data.without_start(config.discard) for data in frames]
 
 
 def _write_correlations(
@@ -244,7 +306,7 @@ def _write_correlations(
         "blocks": shared.blocks,
         "metadata": metadata,
     }
-    path.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json_text(description), encoding="utf-8")
 
 
 def _analyse_site(
@@ -261,7 +323,7 @@ def _analyse_site(
         points = convergence(series, settings, config.fractions, config.strides)
     disorder = None
     if snapshots is not None:
-        slow = slow_disorder(snapshots, series, config.max_lag)
+        slow = slow_disorder(snapshots, series, config.max_lag, config.max_missing)
         disorder = {**asdict(slow), "width": slow.width}
     fitted = modes = None
     if config.drude + config.brownian:
@@ -269,7 +331,7 @@ def _analyse_site(
         fitted = fit(correlation, config.temperature, config.drude, config.brownian)
         fitted = fit_errors(series, settings, fitted)
     if fitted is not None and config.modes:
-        modes = discretise(evaluate(fitted.terms, result.density.energy), config.modes)
+        modes = discretise_fit(fitted, config.modes, nyquist_energy(series.timestep))
     return Bath(
         result.density,
         config.temperature,
@@ -284,7 +346,7 @@ def _analyse_site(
                 "window": config.window,
                 "max_lag": lag_count(series, config.max_lag) * series.timestep,
                 "timestep": series.timestep,
-                "discard": math.ceil(config.discard / series.timestep)
+                "discard": frames_before(config.discard, series.timestep)
                 * series.timestep,
             },
             "frames": series.frames,

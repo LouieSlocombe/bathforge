@@ -1,8 +1,31 @@
 """Correlations between the energy-gap fluctuations of different sites.
 
 Spectra and HEOM calculations with a separate bath for each site assume that the sites
-fluctuate independently. The functions here check that assumption. They need sites
-that share frames, because only then can their fluctuations be compared.
+fluctuate independently. The functions here check that assumption.
+
+**When correlations matter.** ``benchmarks/shared_fluctuations.py`` compares separate
+baths with HEOM calculations that treat shared fluctuations exactly, for two pairs of
+sites like those of the FMO complex at 300 K:
+
+- A correlation coefficient of 0.1 changes rates of energy transfer by up to 5%, and
+  absorption by up to 3% of its peak. The warning is enough, and nothing else is needed.
+- A coefficient of 0.3 changes rates by up to 16% and absorption by up to 11%. The
+  exciton spectra of bathforge differ from HEOM by up to 5% even if nothing is shared.
+- HEOM calculations need a shared bath above about 0.1. The coefficient is not enough to
+  set it up. With 0.5, rates change by -43% to +31%, depending on which motions are
+  shared. Two shared motions can even cancel at equal times, and still change rates by
+  29%. `cross_correlation` shows them.
+
+bathforge does not build shared baths, because simulations of the FMO complex have found
+no correlation between its site energies (`Olbrich et al.
+<https://doi.org/10.1021/jp1099514>`_). The script shows how to add one in QuTiP.
+
+**Which trajectories show them.** The energies of the sites must come from the same
+frames. This is the case if all pigments move in one simulation and all energies are
+computed for each of its frames. If each simulation treats another pigment with quantum
+mechanics, every site has its own trajectories, and nothing can be compared. In such a
+trajectory, the other pigments follow a force field. Energies computed for them show
+which motions of the surroundings are shared, but not the vibrations in J(w).
 """
 
 import itertools
@@ -15,9 +38,10 @@ import numpy as np
 from scipy.stats import t as t_distribution
 
 from .analysis import block_edges
+from .fluctuations import deviation, lagged_products
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
-from .spectral import fluctuation, lag_count, lagged_products
+from .spectral import lag_count
 
 _FALSE_ALARM = 0.01
 
@@ -101,7 +125,7 @@ def correlate_sites(
     lags = lag_count(series[0], max_lag)
     products, squares = [], []
     for replicas in zip(*(s.replicas for s in series), strict=True):
-        x, valid = map(np.array, zip(*map(fluctuation, replicas), strict=True))
+        x, valid = map(np.array, zip(*map(deviation, replicas), strict=True))
         for start, stop in itertools.pairwise(block_edges(x.shape[1], lags)):
             part = x[:, start:stop]
             products.append(part @ part.T)
@@ -121,8 +145,8 @@ def cross_correlation(
 ) -> CrossCorrelation:
     """Compute the correlation of two sites at different times.
 
-    It shows a shared vibration that reaches the two sites with a phase shift, which
-    can cancel at equal times.
+    It shows shared motions that cancel at equal times, such as a slow motion that
+    shifts both sites alike and a vibration that shifts them in opposite directions.
 
     Args:
         first: Energy gaps of one site.
@@ -134,7 +158,7 @@ def cross_correlation(
     lags = lag_count(first, max_lag)
     blocks: list[list[FloatArray]] = []
     for replicas in zip(first.replicas, second.replicas, strict=True):
-        (x, seen), (y, present) = map(fluctuation, replicas)
+        (x, seen), (y, present) = map(deviation, replicas)
         terms = ((x, y), (x**2, present), (seen, y**2))
         for start, stop in itertools.pairwise(block_edges(x.size, lags)):
             sums = []

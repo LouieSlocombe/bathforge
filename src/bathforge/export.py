@@ -1,6 +1,6 @@
 """Export baths to plain files and to other codes."""
 
-import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import chain
@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ._files import json_text, read_json
 from .models import DrudeLorentz, Fit, Modes, Term, UnderdampedBrownian
 from .series import FloatArray
 from .spectra import Spectrum
@@ -28,6 +29,11 @@ CONVENTION = (
     "lambda = int_0^inf J(w)/w dw; C(t) = hbar int_0^inf J(w) "
     "[coth(beta hbar w/2) cos(w t) - i sin(w t)] dw"
 )
+_NEARLY_CRITICAL = 1e-4
+"""Relative distance that exports to QuTiP keep from critical damping.
+
+QuTiP's expansions divide by the frequency of the damped vibration, which is zero there.
+"""
 _BATH_COLUMNS = ("energy", "J", "J_error")
 _LINESHAPE = (
     "lineshapes without frequency prefactors: absorption cross-sections need a further "
@@ -84,6 +90,7 @@ def write_bath(bath: Bath, stem: str | Path) -> tuple[Path, Path]:
             "energy": modes.energy.tolist(),
             "reorganisation": modes.reorganisation.tolist(),
             "huang_rhys": modes.huang_rhys.tolist(),
+            "cutoff": modes.cutoff,
         },
         "metadata": dict(bath.metadata),
     }
@@ -97,14 +104,17 @@ def read_bath(stem: str | Path) -> Bath:
     if names != _BATH_COLUMNS:
         msg = f"{stem}.csv needs the bath columns {', '.join(_BATH_COLUMNS)}"
         raise ValueError(msg)
-    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    text = read_json(Path(f"{stem}.json"))
+    if (found := text.get("convention")) != CONVENTION:
+        msg = f"{stem}.json uses an unknown convention: {found}"
+        raise ValueError(msg)
     try:
-        if text["convention"] != CONVENTION:
-            msg = f"{stem}.json uses an unknown convention: {text['convention']}"
-            raise ValueError(msg)
         return _restore_bath(columns, text)
     except (KeyError, TypeError) as error:
         msg = f"{stem}.json has missing or invalid bath data: {error}"
+        raise ValueError(msg) from error
+    except ValueError as error:
+        msg = f"{stem} does not hold a valid bath: {error}"
         raise ValueError(msg) from error
 
 
@@ -122,7 +132,12 @@ def _restore_bath(columns: FloatArray, text: dict[str, Any]) -> Bath:
             None if fit.get("errors") is None else tuple(fit["errors"]),
         )
     if modes is not None:
-        modes = Modes(np.array(modes["energy"]), np.array(modes["reorganisation"]))
+        modes = Modes(
+            np.array(modes["energy"]),
+            np.array(modes["reorganisation"]),
+            # Files written before the cutoff was added have none.
+            modes.get("cutoff"),
+        )
     return Bath(
         SpectralDensity(energy, values, text["slope"]),
         text["temperature"],
@@ -163,7 +178,7 @@ def write_spectrum(
 def read_spectrum(stem: str | Path) -> tuple[Spectrum, dict[str, Any]]:
     """Read a spectrum and its metadata, as written by `write_spectrum`."""
     names, columns = _read_columns(Path(f"{stem}.csv"))
-    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    text = read_json(Path(f"{stem}.json"))
     try:
         return Spectrum(**dict(zip(names, columns, strict=True))), text["metadata"]
     except (KeyError, TypeError) as error:
@@ -180,7 +195,7 @@ def _write_result(
     """Write numeric columns and their JSON description without losing dots in names."""
     csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
     table = np.column_stack(columns)
-    record = json.dumps(description, indent=2) + "\n"
+    record = json_text(description)
     np.savetxt(
         csv, table, fmt="%.17g", delimiter=",", header=",".join(names), comments=""
     )
@@ -211,12 +226,17 @@ def _read_columns(path: Path) -> tuple[tuple[str, ...], FloatArray]:
 def qutip_environments(
     terms: Sequence[Term], temperature: float
 ) -> list[BosonicEnvironment]:
-    """Return one QuTiP environment per analytic term, for use with HEOM.
+    """Return QuTiP environments that add up to the analytic terms, for use with HEOM.
 
     QuTiP writes C(t) with a leading factor 1/pi, so its J is pi times larger than
     J in bathforge. The environments use hbar = k_B = 1 with energies in cm^-1:
     write the system Hamiltonian in cm^-1, and multiply QuTiP times by
     `QUTIP_TIME_UNIT` to get fs.
+
+    Each term gives one environment, or two if it is a vibration whose width is at
+    least twice its energy. Such a vibration does not oscillate, and the expansions
+    of QuTiP only work for those that do. Use both environments together: one of
+    them has a negative J that cancels part of the other.
 
     Raises:
         TypeError: If QuTiP has no analytic form for a term.
@@ -233,6 +253,15 @@ def qutip_environments(
         match term:
             case DrudeLorentz(width=width):
                 environments.append(DrudeLorentzEnvironment(thermal, lam, width))
+            case UnderdampedBrownian(energy=energy, width=width) if (
+                width > 2.0 * (1.0 - _NEARLY_CRITICAL) * energy
+            ):
+                environments += [
+                    DrudeLorentzEnvironment(
+                        thermal, part.reorganisation_energy, part.width
+                    )
+                    for part in _overdamped_parts(term)
+                ]
             case UnderdampedBrownian(energy=energy, width=width):
                 # Matching pi J to QuTiP's lam^2 g x / (...) gives lam^2 = 2 lambda e^2.
                 strength = float(np.sqrt(2.0 * lam) * energy)
@@ -243,6 +272,23 @@ def qutip_environments(
                 msg = f"QuTiP has no analytic environment for {type(term).__name__}"
                 raise TypeError(msg)
     return environments
+
+
+def _overdamped_parts(
+    term: UnderdampedBrownian,
+) -> tuple[DrudeLorentz, DrudeLorentz]:
+    """Return the two overdamped terms whose sum is a vibration that never oscillates.
+
+    Their widths are the two decay rates of the vibration. At critical damping these
+    are equal and both reorganisation energies would be infinite, so the width is
+    raised by 0.01%. HEOM stays stable that close to it.
+    """
+    energy = term.energy
+    half = max(0.5 * term.width, (1.0 + _NEARLY_CRITICAL) * energy)
+    fast = half + math.sqrt(half**2 - energy**2)
+    slow = energy**2 / fast
+    scale = term.reorganisation_energy / (fast - slow)
+    return DrudeLorentz(scale * fast, slow), DrudeLorentz(-scale * slow, fast)
 
 
 def qutip_system(
@@ -261,7 +307,7 @@ def qutip_system(
     """
     from qutip import Qobj, basis  # noqa: PLC0415
 
-    hamiltonian.check_sites(baths)
+    hamiltonian.check_baths(baths)
     pairs = []
     for index, (name, bath) in enumerate(baths.items()):
         if bath.fit is None:

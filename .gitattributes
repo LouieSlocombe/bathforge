@@ -1,4 +1,2 @@
 * text=auto eol=lf
-
-*.sh text eol=lf
-*.traj binary
+*.h5 binary

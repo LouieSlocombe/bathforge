@@ -27,12 +27,16 @@ A file needs ``time``, ``sites`` and at least one of ``energy``, ``dipole`` and
 one trajectory share.
 
 A frame whose calculation failed holds NaN. It must not be left out.
+
+The sign of a transition dipole has no meaning and may change between frames. A coupling
+must follow the signs of both dipoles in its frame. The axes of the dipoles must turn
+with the complex, because averages over the frames would otherwise be too small.
 """
 
 import json
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -139,6 +143,16 @@ class FrameData:
             raise ValueError(msg)
         return frame_spacing(self.times)[0]
 
+    def without_start(self, time: float) -> FrameData:
+        """Return the trajectory without its first ``time`` fs."""
+        # Keeping every frame must also work for a single one, which has no spacing.
+        first = frames_before(time, self.timestep) if time else 0
+        if first >= self.times.size:
+            msg = f"trajectory {self.trajectory} has no frames after {time:g} fs"
+            raise ValueError(msg)
+        kept: dict[str, Any] = {k: v[first:] for k, v in self.quantities.items()}
+        return replace(self, times=self.times[first:], **kept)
+
 
 def is_frame_file(path: str | Path) -> bool:
     """Return whether a file name ends like that of an HDF5 file."""
@@ -157,6 +171,17 @@ def frame_spacing(times: FloatArray) -> tuple[float, int | None]:
     step = float(np.median(steps))
     uneven = (steps <= 0.0) | (np.abs(steps - step) > EVEN * step)
     return step, int(uneven.argmax()) if uneven.any() else None
+
+
+def frames_before(time: float, timestep: float) -> int:
+    """Return the number of frames in the first ``time`` fs of a trajectory.
+
+    A frame at ``time`` itself does not count, even if rounding puts it a bit earlier.
+    """
+    if not (math.isfinite(time) and time >= 0.0):
+        msg = f"the time to discard must be zero or more, got {time}"
+        raise ValueError(msg)
+    return math.ceil(time / timestep - EVEN)
 
 
 def write_frames(data: FrameData, path: str | Path) -> None:
@@ -228,15 +253,21 @@ def _read_file(path: Path) -> FrameData:
             values *= scale
             return values
 
-        text = file["provenance"].asstr()[()] if "provenance" in file else "[]"
+        try:
+            sites = tuple(file["sites"].asstr()[()])
+            text = file["provenance"].asstr()[()] if "provenance" in file else "[]"
+            records = tuple(json.loads(text))
+        except (TypeError, ValueError) as error:
+            msg = f"{path} needs text for sites and provenance: {error}"
+            raise ValueError(msg) from error
         return FrameData(
             str(file.attrs["trajectory"]),
-            tuple(file["sites"].asstr()[()]),
+            sites,
             read("time", time_factor),
             read("energy", energy_factor) if "energy" in file else None,
             read("dipole", _dipole_factor) if "dipole" in file else None,
             read("coupling", energy_factor) if "coupling" in file else None,
-            tuple(json.loads(text)),
+            records,
         )
 
 

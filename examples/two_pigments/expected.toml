@@ -1,0 +1,34 @@
+# Results of every stage for the files in this directory, which check.py compares with
+# yours. The tolerances cover rounding and small differences between versions.
+
+[system]  # the starting structure in OpenMM
+energy = { value = 163.397, tolerance = 0.001, unit = "kJ/mol" }
+largest_force = { value = 192.099, tolerance = 0.001, unit = "kJ/mol/nm" }
+
+[frames]  # the first frame, from PySCF and the transition charges
+energy_A = { value = 71902.5, tolerance = 1.0, unit = "cm^-1" }
+energy_B = { value = 72499.9, tolerance = 1.0, unit = "cm^-1" }
+coupling = { value = 134.37, tolerance = 0.1, unit = "cm^-1" }
+dipole = { value = 4.026, tolerance = 0.002, unit = "D" }
+
+[analysis]  # the correlation is that of the bath in QuTiP after 50 fs
+reorganisation_A = { value = 119.8, tolerance = 0.5, unit = "cm^-1" }
+reorganisation_B = { value = 84.2, tolerance = 0.5, unit = "cm^-1" }
+reorganisation_error_A = { value = 7.7, tolerance = 0.2, unit = "cm^-1" }
+reorganisation_error_B = { value = 5.4, tolerance = 0.2, unit = "cm^-1" }
+vibration_A = { value = 105.4, tolerance = 0.5, unit = "cm^-1" }
+vibration_B = { value = 98.5, tolerance = 0.5, unit = "cm^-1" }
+correlation_A = { value = 31380.0, tolerance = 200.0, unit = "cm^-2" }
+correlation_B = { value = 21820.0, tolerance = 200.0, unit = "cm^-2" }
+energy_difference = { value = 231.1, tolerance = 0.5, unit = "cm^-1" }
+mean_coupling = { value = 121.3, tolerance = 0.1, unit = "cm^-1" }
+
+[spectra]  # the highest absorption peak of each site and of the coupled pair
+peak_A = { value = 72223.0, tolerance = 2.0, unit = "cm^-1" }
+peak_B = { value = 72454.0, tolerance = 2.0, unit = "cm^-1" }
+peak_coupled = { value = 72526.0, tolerance = 2.0, unit = "cm^-1" }
+
+[transfer]  # population of A at 50, 200 and 1000 fs, starting from B
+population_50 = { value = 0.442, tolerance = 0.005, unit = "" }
+population_200 = { value = 0.549, tolerance = 0.005, unit = "" }
+population_1000 = { value = 0.716, tolerance = 0.005, unit = "" }

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .analysis import jackknife
+from .analysis import Settings, check_missing, jackknife
 from .series import FloatArray, GapSeries
 from .spectral import autocorrelation
 
@@ -51,7 +51,10 @@ class Disorder:
 
 
 def slow_disorder(
-    snapshots: GapSeries, bath: GapSeries, max_lag: float | None = None
+    snapshots: GapSeries,
+    bath: GapSeries,
+    max_lag: float | None = None,
+    max_missing: float = Settings.max_missing,
 ) -> Disorder:
     """Estimate the disorder that a spectral density leaves out.
 
@@ -64,12 +67,14 @@ def slow_disorder(
             cover many times ``timescale`` to sample the slow motion.
         bath: The densely spaced series behind the spectral density.
         max_lag: Longest lag in fs used for the spectral density.
+        max_missing: Largest fraction of the snapshots that may lack an energy.
     """
+    check_missing(snapshots, max_missing, "snapshots")
     fast = float(autocorrelation(bath, max_lag).values[0])
     samples = [float(c.values[0]) for c in jackknife(bath, max_lag)]
     fast_error = math.sqrt(len(samples) - 1) * float(np.std(samples))
     values = np.concatenate(snapshots.replicas)
-    total, total_error = _variance(values)
+    total, total_error = _variance(values[~np.isnan(values)])
     frames = [replica.size for replica in bath.replicas]
     # Longer trajectories contribute more to C(0), so they count more here too.
     timescale = float(np.average(frames, weights=frames)) * bath.timestep
@@ -83,13 +88,19 @@ def slow_disorder(
 
 
 def _variance(values: FloatArray) -> tuple[float, float]:
-    """Return the variance and its standard error, from a delete-one-group jackknife."""
+    """Return the variance and its standard error, from a delete-one-group jackknife.
+
+    The values must be in order of time, without gaps for missing snapshots.
+    """
     count = min(_MAX_GROUPS, values.size // 2)
     if count < _MIN_GROUPS:
-        msg = f"at least {2 * _MIN_GROUPS} snapshots are needed, got {values.size}"
+        msg = (
+            f"at least {2 * _MIN_GROUPS} snapshots with an energy are needed, got "
+            f"{values.size}"
+        )
         raise ValueError(msg)
     # Neighbouring snapshots stay together, because slow motion correlates them.
     groups = np.array_split(np.arange(values.size), count)
-    samples = [np.nanvar(np.delete(values, group), ddof=1) for group in groups]
+    samples = [np.var(np.delete(values, group), ddof=1) for group in groups]
     error = math.sqrt(count - 1) * float(np.std(samples))
-    return float(np.nanvar(values, ddof=1)), error
+    return float(np.var(values, ddof=1)), error

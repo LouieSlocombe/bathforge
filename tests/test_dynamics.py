@@ -1,8 +1,11 @@
 """Tests for classical dynamics with OpenMM, on a small box of water."""
 
 import csv
+import importlib
 import io
 import json
+import shutil
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,9 +14,15 @@ import openmm
 import pytest
 from openmm import app, unit
 
+from bathforge import dynamics
 from bathforge.__main__ import main
-from bathforge.config import load_dynamics_config
-from bathforge.dynamics import restrained_atoms, run_dynamics, start_frames
+from bathforge.config import DynamicsConfig, load_dynamics_config
+from bathforge.dynamics import (
+    read_trajectory,
+    restrained_atoms,
+    run_dynamics,
+    start_frames,
+)
 
 SOLUTE = """<ForceField>
  <AtomTypes><Type name="c" class="c" element="C" mass="12.0"/>
@@ -27,6 +36,40 @@ SOLUTE = """<ForceField>
   <Atom type="c" charge="0" sigma="0.34" epsilon="0.4"/>
   <Atom type="h" charge="0" sigma="0.25" epsilon="0.1"/></NonbondedForce>
 </ForceField>"""
+
+FORCE = '''
+"""A force from an engine that a file can end while it works."""
+
+import os
+from pathlib import Path
+
+import numpy as np
+from openmm import unit
+
+from bathforge.workers import Worker
+
+HERE = Path(__file__).parent
+
+
+def start():
+    return calculate
+
+
+def calculate(time, atoms):
+    limit = HERE / "limit"
+    if limit.exists() and time > float(limit.read_text()):
+        print("charges did not converge")
+        os._exit(3)
+    return 0.0, np.zeros((atoms, 3))
+
+
+engine = Worker(start, HERE / "engine")
+
+
+def force(state):
+    time = state.getTime().value_in_unit(unit.femtosecond)
+    return engine(time, len(state.getPositions()))
+'''
 
 
 @pytest.fixture(scope="module")
@@ -71,11 +114,33 @@ def write_config(prepared: Path, directory: Path, extra: str = "") -> Path:
     return path
 
 
+def read_dcd(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Return the box and coordinates of every frame in nm, by the rules of the header.
+
+    The box is empty if the header says that the file has none.
+    """
+    data, records = path.read_bytes(), []
+    while data:
+        size = int.from_bytes(data[:4], "little")
+        # Every record of a DCD file starts and ends with its size.
+        assert data[:4] == data[4 + size : 8 + size]
+        records.append(data[4 : 4 + size])
+        data = data[8 + size :]
+    header, _, atoms, *rest = records
+    numbers = np.frombuffer(header[4:], dtype="<i4")
+    count, has_box = numbers[0], numbers[10]
+    assert len(rest) == count * (3 + has_box)
+    boxes = [np.frombuffer(r, dtype="<f8") for r in rest[:: 3 + has_box] if has_box]
+    axes = [r for i, r in enumerate(rest) if i % (3 + has_box) >= has_box]
+    places = np.array([np.frombuffer(r, dtype="<f4") for r in axes])
+    places = places.reshape(count, 3, int.from_bytes(atoms, "little"))
+    return np.array(boxes) / 10.0, places.transpose(0, 2, 1) / 10.0
+
+
 def frames(directory: Path) -> list[bytes]:
-    """Return the coordinates in each trajectory file, without the dated header."""
-    atoms = len(coordinates(directory / "start-1.cif"))
-    size = 2 * (56 + 3 * (4 * atoms + 8))
-    return [p.read_bytes()[-size:] for p in sorted(directory.glob("frames-*.dcd"))]
+    """Return the boxes and coordinates in each trajectory file."""
+    contents = [read_dcd(path) for path in sorted(directory.glob("frames-*.dcd"))]
+    return [boxes.tobytes() + places.tobytes() for boxes, places in contents]
 
 
 def log(directory: Path) -> list[list[float]]:
@@ -101,6 +166,15 @@ def whole(prepared: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     config = load_dynamics_config(write_config(prepared, directory))
     files = run_dynamics(config)
     assert [file.name for file in files] == [f"frames-0000{i}.dcd" for i in (1, 2, 3)]
+    return config.output
+
+
+@pytest.fixture(scope="module")
+def resized(prepared: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return the results of a run whose barostat changes the box in the third frame."""
+    directory = tmp_path_factory.mktemp("resized")
+    config = load_dynamics_config(write_config(prepared, directory, "seed = 9\n"))
+    run_dynamics(config)
     return config.output
 
 
@@ -145,6 +219,165 @@ def test_an_interrupted_run_gives_the_same_result(
     assert [p.name for p in parts.output.glob("checkpoint*")] == [
         "checkpoint-00003.chk"
     ]
+
+
+def test_a_finished_trajectory_can_be_read(whole: Path, tmp_path: Path) -> None:
+    times, positions = read_trajectory(whole)
+    assert times.tolist() == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    contents = [read_dcd(path) for path in sorted(whole.glob("frames-*.dcd"))]
+    expected = 10.0 * np.concatenate([places for _, places in contents])
+    assert positions == pytest.approx(expected)
+    _, chosen = read_trajectory(whole, [5, 0])
+    assert (chosen == positions[:, [5, 0]]).all()
+
+    copy = Path(shutil.copytree(whole, tmp_path / "dynamics"))
+    with (copy / "frames-00002.dcd").open("r+b") as file:
+        file.truncate(500)
+    with pytest.raises(ValueError, match=r"frames-00002\.dcd is 500 bytes"):
+        read_trajectory(copy)
+    (copy / "config.toml").unlink()
+    with pytest.raises(FileNotFoundError, match=r"incomplete results, missing config"):
+        read_trajectory(copy)
+    with pytest.raises(FileNotFoundError, match="no results of the dynamics stage"):
+        read_trajectory(tmp_path)
+
+
+def test_every_frame_has_the_box_that_the_header_announces(resized: Path) -> None:
+    contents = [read_dcd(path) for path in sorted(resized.glob("frames-*.dcd"))]
+    boxes = np.concatenate([boxes for boxes, _ in contents])
+    places = np.concatenate([places for _, places in contents])
+    # A DCD file holds the lengths of a rectangular box in these columns.
+    volumes = boxes[:, 0] * boxes[:, 2] * boxes[:, 5]
+    assert volumes == pytest.approx([row[3] for row in log(resized)])
+    assert volumes[1] != volumes[2]
+    for index, frame in ((1, 2), (2, 5)):
+        start = app.PDBxFile(str(resized / f"start-{index}.cif"))
+        box = start.topology.getUnitCellDimensions().value_in_unit(unit.nanometer)
+        assert list(box) == pytest.approx(boxes[frame, [0, 2, 5]], abs=1e-4)
+        assert coordinates(resized / f"start-{index}.cif") == pytest.approx(
+            places[frame], abs=1e-3
+        )
+
+
+def test_finished_files_are_checked_before_continuing(
+    prepared: Path, resized: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_dynamics_config(write_config(prepared, tmp_path, "seed = 9\n"))
+    output = config.output
+
+    def run_until(last: int) -> None:
+        """Interrupt the run after a chunk."""
+
+        def interrupt(
+            simulation: app.Simulation,
+            config: DynamicsConfig,
+            chunk: int,
+            freedom: int,
+            starts: dict[int, int],
+        ) -> None:
+            if chunk > last:
+                raise KeyboardInterrupt
+            original(simulation, config, chunk, freedom, starts)
+
+        original = dynamics._run_chunk  # noqa: SLF001
+        with monkeypatch.context() as patch:
+            patch.setattr(dynamics, "_run_chunk", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                run_dynamics(config)
+
+    def fails(message: str) -> None:
+        with pytest.raises((ValueError, OSError), match=message):
+            run_dynamics(config)
+        assert not (output / "config.toml").exists()
+
+    run_until(2)
+    for name in ("equilibration.csv", "frames-00001.dcd", "start-1.cif"):
+        path = output / name
+        content = path.read_bytes()
+        path.write_bytes(content[:-10])
+        fails(rf"{name} is \d+ bytes, not {len(content)}")
+        path.unlink()
+        fails(rf"{name} is missing")
+        path.write_bytes(content)
+
+    record = output / "run.json"
+    saved = json.loads(record.read_text())
+    record.write_text(json.dumps({**saved, "chunks": saved["chunks"][:1]}))
+    fails("does not describe the files up to checkpoint 2")
+    # Runs of earlier versions have no sizes, but a missing file still counts.
+    record.write_text(json.dumps({k: v for k, v in saved.items() if k != "chunks"}))
+    moved = (output / "log-00002.csv").rename(tmp_path / "log-00002.csv")
+    fails("log-00002")
+    moved.rename(output / "log-00002.csv")
+
+    # Without its checkpoint, a run must not start again and delete its own frames.
+    moved = (output / "checkpoint-00002.chk").rename(tmp_path / "checkpoint")
+    fails("trajectories but no checkpoint")
+    moved.rename(output / "checkpoint-00002.chk")
+    run_dynamics(config)
+    # The checkpoint also restores the box, which has changed since the start.
+    assert frames(output) == frames(resized)
+    assert log(output) == log(resized)
+
+
+def test_a_file_lost_during_a_run_leaves_it_incomplete(
+    prepared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_dynamics_config(write_config(prepared, tmp_path))
+    first, away = config.output / "frames-00001.dcd", tmp_path / "moved.dcd"
+    save = dynamics._save_checkpoint  # noqa: SLF001
+
+    def lose_a_file(simulation: app.Simulation, directory: Path, chunk: int) -> None:
+        save(simulation, directory, chunk)
+        if chunk == 2:
+            first.rename(away)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dynamics, "_save_checkpoint", lose_a_file)
+        with pytest.raises(ValueError, match=r"frames-00001\.dcd is missing"):
+            run_dynamics(config)
+    assert not (config.output / "config.toml").exists()
+    away.rename(first)
+    assert run_dynamics(config)[0] == first
+    assert (config.output / "config.toml").exists()
+
+
+def test_a_failed_force_stops_the_run_at_its_last_checkpoint(
+    prepared: Path,
+    whole: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "fake_force.py").write_text(FORCE)
+    monkeypatch.syspath_prepend(tmp_path)
+    fake = importlib.import_module("fake_force")
+    system = openmm.XmlSerializer.deserialize((prepared / "system.xml").read_text())
+    system.addForce(openmm.PythonForce(fake.force))
+    (tmp_path / "system.xml").write_text(openmm.XmlSerializer.serialize(system))
+    path = write_config(prepared, tmp_path)
+    path.write_text(path.read_text().replace(f"{prepared}/system.xml", "system.xml"))
+    output, limit = tmp_path / "dynamics", tmp_path / "limit"
+
+    def fails(time: float) -> str:
+        """Run until the engine ends its process after this many fs."""
+        limit.write_text(str(time))
+        assert main(["dynamics", str(path)]) == 1
+        assert not (output / "config.toml").exists()
+        error = capsys.readouterr().err
+        assert f"{tmp_path / 'engine' / 'engine.log'} says" in error
+        return error
+
+    with fake.engine:
+        assert "failed in the minimisation: the engine ended with" in fails(-1.0)
+        assert "failed in equilibration stage 2" in fails(11.0)
+        # The equilibration takes 20 fs, and each frame 10 fs. Frame 5 is saved here.
+        assert "failed before frame 6: the engine ended with exit code 3" in fails(71.0)
+        assert [p.name for p in output.glob("*.chk")] == ["checkpoint-00002.chk"]
+        limit.unlink()
+        assert main(["dynamics", str(path)]) == 0
+    assert frames(output) == frames(whole)
+    assert log(output) == log(whole)
 
 
 def test_restraints_hold_the_solute_during_equilibration(
@@ -267,8 +500,104 @@ def test_unsuitable_systems_are_rejected(
         return capsys.readouterr().err
 
     assert "has 1 particles, but" in message()
-    system.addForce(openmm.MonteCarloBarostat(1.0, 300.0))
+    barostat = openmm.MonteCarloBarostat(1.0, 300.0)
+    barostat.setName("pressure control")
+    system.addForce(barostat)
     assert "already has a barostat" in message()
+    path.write_text(path.read_text() + "pressure = 0.0\n")
+    assert "already has a barostat" in message()
+
+
+def test_a_name_does_not_make_a_barostat(prepared: Path, tmp_path: Path) -> None:
+    system = openmm.XmlSerializer.deserialize((prepared / "system.xml").read_text())
+    system.getForce(0).setName("Not a Barostat")
+    (tmp_path / "system.xml").write_text(openmm.XmlSerializer.serialize(system))
+    config = load_dynamics_config(write_config(prepared, tmp_path))
+    config = replace(config, system=tmp_path / "system.xml")
+    simulation = dynamics._create_simulation(config)  # noqa: SLF001
+    kinds = [type(force).__name__ for force in simulation.system.getForces()]
+    assert kinds.count("MonteCarloBarostat") == 1
+
+
+def test_a_periodic_system_needs_a_structure_with_a_box(
+    prepared: Path, tmp_path: Path
+) -> None:
+    structure = app.PDBxFile(str(prepared / "system.cif"))
+    structure.topology.setPeriodicBoxVectors(None)
+    path = tmp_path / "boxless.PDB"
+    with path.open("w") as file:
+        app.PDBFile.writeFile(structure.topology, structure.positions, file)
+    config = load_dynamics_config(write_config(prepared, tmp_path))
+    with pytest.raises(ValueError, match=r"boxless\.PDB has no periodic box"):
+        run_dynamics(replace(config, structure=path))
+    assert not config.output.exists()
+
+
+def test_a_system_without_a_box_needs_no_pressure(
+    prepared: Path, tmp_path: Path
+) -> None:
+    system = openmm.XmlSerializer.deserialize((prepared / "system.xml").read_text())
+    for force in system.getForces():
+        if isinstance(force, openmm.NonbondedForce):
+            force.setNonbondedMethod(openmm.NonbondedForce.NoCutoff)
+    (tmp_path / "system.xml").write_text(openmm.XmlSerializer.serialize(system))
+    # Structures from NMR have a box of 1 A that means nothing.
+    structure = app.PDBxFile(str(prepared / "system.cif"))
+    structure.topology.setPeriodicBoxVectors(np.eye(3) * 0.1 * unit.nanometer)
+    with (tmp_path / "system.cif").open("w") as file:
+        app.PDBxFile.writeFile(structure.topology, structure.positions, file)
+    config = replace(
+        load_dynamics_config(write_config(prepared, tmp_path)),
+        system=tmp_path / "system.xml",
+        structure=tmp_path / "system.cif",
+        restraints=(1e6, 1e6),
+    )
+    with pytest.raises(ValueError, match=r"not periodic, so it needs pressure = 0"):
+        run_dynamics(config)
+    files = run_dynamics(replace(config, pressure=0.0))
+    contents = [read_dcd(path) for path in files]
+    assert [boxes.size for boxes, _ in contents] == [0, 0, 0]
+    _, positions = read_trajectory(config.output)
+    assert positions == pytest.approx(10.0 * np.concatenate([p for _, p in contents]))
+    moved = contents[0][1][0] - coordinates(prepared / "system.cif")
+    assert np.linalg.norm(moved[:2], axis=1).max() < 0.05
+    start = app.PDBxFile(str(config.output / "start-1.cif"))
+    assert start.topology.getPeriodicBoxVectors() is None
+
+
+def test_a_run_cannot_replace_its_own_input(
+    prepared: Path, whole: Path, tmp_path: Path
+) -> None:
+    output = Path(shutil.copytree(whole, tmp_path / "dynamics"))
+    config = load_dynamics_config(write_config(prepared, tmp_path))
+    config = replace(config, structure=output / "start-1.cif")
+    before = {path.name: path.read_bytes() for path in output.iterdir()}
+    with pytest.raises(FileExistsError, match=r"start-1\.cif is an input"):
+        run_dynamics(config, overwrite=True)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == before
+
+
+def test_unreadable_inputs_name_the_file(
+    prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_config(prepared, tmp_path)
+    text = path.read_text()
+
+    def message(name: str, content: str) -> str:
+        (tmp_path / name).write_text(content)
+        original = {"other.xml": "system.xml", "other.cif": "system.cif"}[name]
+        path.write_text(text.replace(f"{prepared}/{original}", name))
+        assert main(["dynamics", str(path)]) == 1
+        return capsys.readouterr().err
+
+    integrator = openmm.XmlSerializer.serialize(openmm.VerletIntegrator(0.001))
+    assert "other.xml is not an OpenMM XML file" in message("other.xml", "text")
+    assert "holds an OpenMM VerletIntegrator" in message("other.xml", integrator)
+    assert "other.cif is not a readable structure" in message("other.cif", "text")
+    path.write_text(text.replace('"Reference"', '"Abacus"'))
+    assert main(["dynamics", str(path)]) == 1
+    assert 'no registered Platform called "Abacus"' in capsys.readouterr().err
+    assert not (tmp_path / "dynamics").exists()
 
 
 def test_a_structure_without_a_finite_energy_is_rejected(
@@ -299,7 +628,7 @@ def test_a_failure_of_openmm_is_explained(
 
     monkeypatch.setattr(app.Simulation, "step", explode)
     assert main(["dynamics", str(write_config(prepared, tmp_path))]) == 1
-    assert "failed: Particle coordinate is NaN" in capsys.readouterr().err
+    assert "stage 1: Particle coordinate is NaN" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -312,6 +641,7 @@ def test_a_failure_of_openmm_is_explained(
         ("starts = 2", "starts = -1", "cannot be negative"),
         ("temperature = 300.0", "temperature = 0", "temperature must be above zero"),
         ("starts = 2", "seed = 0", "seed must be above zero"),
+        ("starts = 2", "seed = 2147483648", "seed must be at most 2147483647"),
     ],
 )
 def test_mistakes_are_explained(

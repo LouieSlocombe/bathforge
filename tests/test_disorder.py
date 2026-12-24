@@ -76,8 +76,32 @@ def test_no_disorder_is_reported_as_none() -> None:
     assert small.width == 0.0
 
 
+def test_a_few_missing_snapshots_change_little() -> None:
+    rng = np.random.default_rng(61)
+    bath = GapSeries((slow_and_fast(rng, 6000, 5.0),), 5.0)
+    whole = slow_and_fast(rng, 1000, 5e4)
+    present = rng.random(1000) > 0.03
+    full = slow_disorder(GapSeries((whole,), 5e4), bath, 500.0)
+    damaged = GapSeries((np.where(present, whole, math.nan),), 5e4)
+    result = slow_disorder(damaged, bath, 500.0)
+    assert 10 < damaged.missing < 50
+    assert abs(result.variance - full.variance) < 0.3 * full.variance_error
+    assert result.variance_error == pytest.approx(full.variance_error, rel=0.1)
+    # The others stay in order, so that neighbours are left out together.
+    kept = slow_disorder(GapSeries((whole[present],), 5e4), bath, 500.0)
+    assert (result.variance, result.variance_error) == (
+        kept.variance,
+        kept.variance_error,
+    )
+
+
 def test_a_few_snapshots_are_not_enough() -> None:
     rng = np.random.default_rng(1)
     bath = GapSeries((rng.normal(size=1000),), 5.0)
-    with pytest.raises(ValueError, match="at least 8 snapshots"):
+    with pytest.raises(ValueError, match="at least 8 snapshots with an energy"):
         slow_disorder(GapSeries((rng.normal(size=5),), 1e5), bath)
+    failed = GapSeries((np.append(rng.normal(size=7), math.nan),), 1e5)
+    with pytest.raises(ValueError, match="1 of 8 snapshots have no energy, more"):
+        slow_disorder(failed, bath)
+    with pytest.raises(ValueError, match=r"at least 8 .* are needed, got 7"):
+        slow_disorder(failed, bath, max_missing=0.2)

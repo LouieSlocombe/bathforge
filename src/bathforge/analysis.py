@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import f as f_distribution
 
+from .fluctuations import deviation, lagged_products
 from .models import Fit, fit_quietly, misfit, with_errors
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
@@ -16,9 +17,7 @@ from .spectral import (
     Correlation,
     SpectralDensity,
     autocorrelation,
-    fluctuation,
     lag_count,
-    lagged_products,
     spectral_density,
 )
 from .units import nyquist_energy, thermal_energy
@@ -94,7 +93,8 @@ class ConvergencePoint:
         timestep: Frame spacing used, in fs.
         density: Spectral density from this part of the data.
         difference: Integral of abs(J - J_all)/(hbar*w) over the shared frequency
-            range, relative to the full reorganisation energy.
+            range, relative to the full reorganisation energy. It is 0 for a gap that
+            never changes, which has no reorganisation energy.
     """
 
     fraction: float
@@ -130,12 +130,7 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
     Raises:
         ValueError: If more than ``max_missing`` of the frames lack an energy.
     """
-    if series.missing > settings.max_missing * series.frames:
-        msg = (
-            f"{series.missing} of {series.frames} frames have no energy, more than the "
-            f"allowed fraction of {settings.max_missing:g}"
-        )
-        raise ValueError(msg)
+    check_missing(series, settings.max_missing)
     limit = nyquist_energy(series.timestep)
     if limit < settings.highest_mode:
         msg = (
@@ -153,6 +148,22 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
         )
         warnings.warn(msg, DriftWarning, stacklevel=2)
     return _transform(autocorrelation(series, settings.max_lag), settings)
+
+
+def check_missing(series: GapSeries, allowed: float, frames: str = "frames") -> None:
+    """Raise an error if too many frames lack an energy.
+
+    Args:
+        series: Energy gaps of one site.
+        allowed: Largest fraction of the frames without an energy.
+        frames: What to call the frames in the message.
+    """
+    if series.missing > allowed * series.frames:
+        msg = (
+            f"{series.missing} of {series.frames} {frames} have no energy, more than "
+            f"the allowed fraction of {allowed:g}"
+        )
+        raise ValueError(msg)
 
 
 def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
@@ -178,7 +189,7 @@ def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
         counts = [np.count_nonzero(~np.isnan(part)) for part in (first, last)]
         if not all(counts):
             continue
-        x, _ = fluctuation(last)
+        x, _ = deviation(last)
         total += float(weights @ lagged_products(x, 0, x.size, lags))
         frames += counts[1]
         differences.append(np.nanmean(first) - np.nanmean(last))
@@ -242,14 +253,23 @@ def mean_error(series: GapSeries, max_lag: float | None = None) -> float:
         series: Energy gaps of one site.
         max_lag: Longest lag in fs used for J(w). It sets the length of the blocks.
     """
-    lags = lag_count(series, max_lag)
+    return block_error(series.replicas, lag_count(series, max_lag))
+
+
+def block_error(replicas: Sequence[FloatArray], lags: int) -> float:
+    """Return the standard error of the mean of any quantity; see `mean_error`.
+
+    Args:
+        replicas: Values along each trajectory, with NaN for missing frames.
+        lags: Half the shortest length of a block, in frames.
+    """
     blocks = [
         replica[start:stop]
-        for replica in series.replicas
+        for replica in replicas
         for start, stop in itertools.pairwise(block_edges(replica.size, lags))
     ]
     errors = []
-    for parts in (blocks, series.replicas):
+    for parts in (blocks, replicas):
         sums = np.array([np.nansum(part) for part in parts])
         counts = np.array([np.count_nonzero(~np.isnan(part)) for part in parts])
         left = counts.sum() - counts
@@ -295,6 +315,10 @@ def compare_fits(
     Extra terms always lower the error of the fitted data, but not the error of data
     left out. Prefer the fewest terms whose ``held_out`` is close to the smallest.
 
+    Each of five tests leaves out neighbouring blocks of the trajectories. The data are
+    split before their mean is taken and before frames are paired, so nothing about the
+    part left out reaches the fit.
+
     Args:
         series: Energy gaps of one site.
         settings: Temperature and longest lag to use.
@@ -303,17 +327,16 @@ def compare_fits(
     temperature = settings.temperature
     thermal = thermal_energy(temperature)
     full = autocorrelation(series, settings.max_lag)
-    products, pairs = _grouped_blocks(series, settings.max_lag, _FOLDS)
-    training = _leave_one_out(products, pairs, series.timestep)
-    if not pairs.all():
-        msg = "too many frames are missing to compare fits"
-        raise ValueError(msg)
-    held = [Correlation(values, series.timestep) for values in products / pairs]
+    try:
+        folds = _folds(series, lag_count(series, settings.max_lag))
+    except ValueError as error:
+        msg = f"cannot compare fits: {error}"
+        raise ValueError(msg) from error
     candidates = []
     for drude, brownian in counts:
         errors = [
             misfit(fit_quietly(seen, temperature, drude, brownian), unseen, thermal)
-            for seen, unseen in zip(training, held, strict=True)
+            for seen, unseen in folds
         ]
         candidates.append(
             Candidate(
@@ -352,7 +375,8 @@ def convergence(
         other = np.interp(full.energy[shared], density.energy, density.over_energy)
         gap = np.abs(other - full.over_energy[shared])
         difference = float(np.trapezoid(gap, full.energy[shared]))
-        difference /= full.reorganisation_energy
+        if difference:
+            difference /= full.reorganisation_energy
         points.append(ConvergencePoint(fraction, part.timestep, density, difference))
     lengths, spacings = points[: len(fractions)], points[len(fractions) :]
     if lengths:
@@ -380,6 +404,55 @@ def _transform(correlation: Correlation, settings: Settings) -> SpectralDensity:
     return spectral_density(damped, settings.temperature, settings.correction)
 
 
+def _folds(series: GapSeries, lags: int) -> list[tuple[Correlation, Correlation]]:
+    """Return C(t) of the data to fit and C(t) of the data left out, for each test.
+
+    A block is at least twice as long as the longest lag, so the frames before and
+    after a part left out never form a pair.
+    """
+    blocks = [
+        (index, start, stop)
+        for index, replica in enumerate(series.replicas)
+        for start, stop in itertools.pairwise(block_edges(replica.size, lags))
+    ]
+    _check_blocks(len(blocks))
+    edges = np.linspace(0, len(blocks), min(_FOLDS, len(blocks)) + 1).astype(int)
+    folds = []
+    for first, last in itertools.pairwise(edges):
+        # Frames left out count as missing, which keeps the others at their times.
+        seen, unseen = [replica.copy() for replica in series.replicas], []
+        parts = itertools.groupby(blocks[first:last], key=lambda block: block[0])
+        for index, group in parts:
+            joined = list(group)
+            left_out = slice(joined[0][1], joined[-1][2])
+            unseen.append(series.replicas[index][left_out])
+            seen[index][left_out] = np.nan
+        folds.append((_correlate(seen, series, lags), _correlate(unseen, series, lags)))
+    return folds
+
+
+def _correlate(
+    parts: Sequence[FloatArray], series: GapSeries, lags: int
+) -> Correlation:
+    """Return C(t) of some parts of a series, each about its own mean."""
+    present = [part for part in parts if np.count_nonzero(~np.isnan(part)) > 1]
+    if not present:
+        msg = "too many frames are missing"
+        raise ValueError(msg)
+    subset = GapSeries(tuple(present), series.timestep)
+    return autocorrelation(subset, lags * series.timestep)
+
+
+def _check_blocks(count: int) -> None:
+    """Reject data with too few independent parts to compare with each other."""
+    if count < _MIN_BLOCKS:
+        msg = (
+            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
+            "Use longer trajectories or a shorter max_lag"
+        )
+        raise ValueError(msg)
+
+
 def _grouped_blocks(
     series: GapSeries, max_lag: float | None, groups: int | None
 ) -> tuple[FloatArray, FloatArray]:
@@ -389,12 +462,7 @@ def _grouped_blocks(
     """
     products, pairs = _blocks(series, lag_count(series, max_lag))
     count = len(products)
-    if count < _MIN_BLOCKS:
-        msg = (
-            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
-            "Use longer trajectories or a shorter max_lag"
-        )
-        raise ValueError(msg)
+    _check_blocks(count)
     if groups is not None and groups < count:
         starts = np.linspace(0, count, groups + 1).astype(int)[:-1]
         products = np.add.reduceat(products, starts)
@@ -417,11 +485,11 @@ def _leave_one_out(
 def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:
     """Return lagged products and pair counts for each block of each trajectory."""
     products, pairs = [], []
-    for replica in series.replicas:
-        x, valid = fluctuation(replica)
-        for start, stop in itertools.pairwise(block_edges(x.size, lags)):
-            products.append(lagged_products(x, start, stop, lags))
-            pairs.append(lagged_products(valid, start, stop, lags).round())
+    for part in series.fluctuations:
+        for start, stop in itertools.pairwise(block_edges(part.values.size, lags)):
+            sums, counts = part.products(start, stop, lags)
+            products.append(sums)
+            pairs.append(counts)
     return np.array(products), np.array(pairs)
 
 

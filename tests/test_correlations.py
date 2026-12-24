@@ -4,13 +4,17 @@ import math
 
 import numpy as np
 import pytest
+from heom import DIPOLES, Pair, absorption, populations
+from shared_fluctuations import PAIRS, SLOW, share, transfer_time
 
 from bathforge.correlations import (
     CorrelationWarning,
     correlate_sites,
     cross_correlation,
 )
+from bathforge.models import evaluate
 from bathforge.series import FloatArray, GapSeries
+from bathforge.spectra import spectrum
 from bathforge.units import HBAR
 
 TIMESTEP = 5.0
@@ -113,3 +117,53 @@ def test_a_site_that_does_not_move_is_uncorrelated() -> None:
 def test_a_single_site_has_no_significant_pairs() -> None:
     result = correlate_sites({"A": site(np.arange(200.0))})
     assert result.significant() == {}
+
+
+def single_line(energy: FloatArray) -> FloatArray:
+    """Return the exact absorption of one site with a dipole of 1 D at 0 cm^-1."""
+    density = evaluate([SLOW], np.arange(0.0, 6000.0, 2.0))
+    result = spectrum(density, 300.0, 12000.0)
+    return np.interp(energy + 12000.0, result.energy, result.absorption)
+
+
+@pytest.mark.parametrize("fraction", [0.0, 0.5])
+def test_shared_fluctuations_do_not_change_uncoupled_sites(fraction: float) -> None:
+    energy = np.arange(-600.0, 700.0, 5.0)
+    sites = Pair(0.0, 120.0).hamiltonian
+    line = absorption(sites, share([SLOW], fraction), energy)
+    expected = single_line(energy) + single_line(energy - 120.0)
+    assert line == pytest.approx(expected, abs=0.01 * expected.max())
+
+
+def test_a_bath_that_moves_both_sites_alike_does_not_relax_them() -> None:
+    pair, times = PAIRS[0], np.arange(0.0, 1000.0, 4.0)
+    bath = share([SLOW], 1.0)
+    split = math.hypot(pair.difference, 2.0 * pair.coupling)
+    beat = np.sin(0.5 * split * times / HBAR) ** 2
+    expected = 1.0 - (2.0 * pair.coupling / split) ** 2 * beat
+    found = populations(pair.hamiltonian, bath, times)
+    assert found == pytest.approx(expected, abs=1e-4)
+
+    energy = np.arange(-700.0, 800.0, 5.0)
+    levels, states = np.linalg.eigh(pair.hamiltonian)
+    strengths = ((states.T @ DIPOLES) ** 2).sum(axis=1)
+    line = sum(
+        strength * single_line(energy - level)
+        for strength, level in zip(strengths, levels, strict=True)
+    )
+    found = absorption(pair.hamiltonian, bath, energy)
+    assert found == pytest.approx(line, abs=0.01 * np.max(line))
+
+
+def test_only_large_correlations_change_energy_transfer() -> None:
+    # The documentation of bathforge.correlations states these limits.
+    times = np.arange(0.0, 6000.0, 4.0)
+    for pair, limit in zip(PAIRS, (-0.33, 0.08), strict=True):
+        runs = [
+            populations(pair.hamiltonian, share([SLOW], fraction), times)
+            for fraction in (0.0, 0.1, 0.5)
+        ]
+        time = [transfer_time(run, times) for run in runs]
+        assert abs(time[0] / time[1] - 1.0) < 0.05
+        assert np.abs(runs[1] - runs[0]).max() < 0.015
+        assert time[0] / time[2] - 1.0 == pytest.approx(limit, abs=0.02)

@@ -20,11 +20,13 @@ FMO complex, because it makes J(w) nearly independent of temperature. They cauti
 that this could be accidental or reflect unconverged dynamics.
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .fluctuations import lagged_products
 from .series import FloatArray, GapSeries
 from .units import HBAR, thermal_energy
 
@@ -98,6 +100,9 @@ class SpectralDensity:
         if not np.isfinite(self.energy).all() or (np.diff(self.energy) <= 0.0).any():
             msg = "the energy grid must be finite and strictly increasing"
             raise ValueError(msg)
+        if not (np.isfinite(self.values).all() and math.isfinite(self.slope)):
+            msg = "the values and the slope of J must be finite"
+            raise ValueError(msg)
 
     @property
     def over_energy(self) -> FloatArray:
@@ -116,11 +121,11 @@ class SpectralDensity:
 def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlation:
     """Estimate the autocorrelation function of the energy-gap fluctuation.
 
-    The estimator divides by the number of frame pairs at each lag, counting only
-    pairs in which both frames have an energy. Fluctuations are
-    taken about the mean of each trajectory, so differences between trajectories,
-    which are static disorder, are left out. Trajectories are weighted by their
-    number of pairs.
+    The estimator divides by the number of frame pairs at each lag. Missing frames are
+    filled in, or left out of the pairs if there are many in a row, as described in
+    `bathforge.fluctuations`. Fluctuations are taken about the mean of each trajectory,
+    so differences between trajectories, which are static disorder, are left out.
+    Trajectories are weighted by their number of pairs.
 
     Args:
         series: Energy gaps of one site.
@@ -128,27 +133,19 @@ def autocorrelation(series: GapSeries, max_lag: float | None = None) -> Correlat
             trajectory, because long lags average over few independent pairs.
     """
     lags = lag_count(series, max_lag)
-    products = np.zeros(lags + 1)
-    pairs = np.zeros(lags + 1)
-    for replica in series.replicas:
-        x, valid = fluctuation(replica)
-        products += lagged_products(x, 0, x.size, lags)
-        pairs += lagged_products(valid, 0, x.size, lags).round()
-    if not pairs.all():
-        lag = np.argmin(pairs) * series.timestep
+    products, pairs, known = np.zeros((3, lags + 1))
+    for replica, part in zip(series.replicas, series.fluctuations, strict=True):
+        sums, counts = part.products(0, replica.size, lags)
+        products += sums
+        pairs += counts
+        present = np.isfinite(replica).astype(np.float64)
+        known += lagged_products(present, 0, replica.size, lags).round()
+    # Filling in needs energies at every lag. Without them, C(t) would be made up.
+    if not known.all():
+        lag = np.argmin(known) * series.timestep
         msg = f"too many frames are missing: no two frames are {lag:g} fs apart"
         raise ValueError(msg)
     return Correlation(products / pairs, series.timestep)
-
-
-def fluctuation(replica: FloatArray) -> tuple[FloatArray, FloatArray]:
-    """Return the deviation from the mean, and 1 or 0 for present or missing frames.
-
-    The deviation is 0 where the frame is missing, so that it adds nothing to a sum of
-    products. The second array gives the number of terms in that sum.
-    """
-    valid = ~np.isnan(replica)
-    return np.where(valid, replica - np.nanmean(replica), 0.0), valid.astype(np.float64)
 
 
 def lag_count(series: GapSeries, max_lag: float | None) -> int:
@@ -162,25 +159,6 @@ def lag_count(series: GapSeries, max_lag: float | None) -> int:
         msg = f"max_lag must be between {series.timestep} and {longest} fs"
         raise ValueError(msg)
     return lags
-
-
-def lagged_products(
-    x: FloatArray, start: int, stop: int, lags: int, y: FloatArray | None = None
-) -> FloatArray:
-    """Return the sum of x(t) y(t + lag) for each lag from 0 to ``lags``.
-
-    The sum runs over ``start <= t < stop`` with ``t + lag`` inside ``y``, so the
-    results for adjacent ranges add up to the result for the whole. By default, ``y``
-    is ``x``.
-    """
-    head, tail = x[start:stop], (x if y is None else y)[start : stop + lags]
-    size = 2 ** int(np.ceil(np.log2(head.size + tail.size)))
-    # For a full autocorrelation (or the last block), both slices are identical.
-    first = np.fft.rfft(head, size)
-    same = y is None and head.size == tail.size
-    second = first if same else np.fft.rfft(tail, size)
-    products: FloatArray = np.fft.irfft(first.conj() * second, size)[: lags + 1]
-    return products
 
 
 def spectral_density(

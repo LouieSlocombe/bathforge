@@ -1,24 +1,46 @@
 """Absorption and fluorescence spectra from spectral densities.
 
-The spectra use the second-order cumulant expansion, which is exact for a single
-site coupled linearly to harmonic modes. For coupled sites, each exciton gets a
-lineshape averaged over its sites. That treatment ignores relaxation between
-excitons, so it leaves out lifetime broadening.
+The spectra use the second-order cumulant expansion, which is exact for a single site
+coupled linearly to harmonic modes. For coupled sites, it includes the fluctuations of
+the energy of each exciton, relaxation from one exciton to another, and interference
+between their lines. `bathforge.cumulants` explains the method.
+
+``benchmarks/exciton_spectra.py`` compares it with HEOM, for pairs of sites with
+couplings of 20 to 300 cm^-1 and for random complexes of three and four sites. The
+largest differences are, relative to the peak:
+
+- 9% for the absorption.
+- 12% for the fluorescence at 300 K, with reorganisation energies of up to 300 cm^-1.
+- 34% for the fluorescence at 300 K, with a reorganisation energy of 1000 cm^-1 and a
+  coupling of 100 cm^-1. The excitation then localises on one site before it emits,
+  which an expansion in the coupling to the bath cannot describe. Use HEOM there.
+- 19% for the fluorescence at 77 K, unless the lowest exciton is dark because the
+  dipoles of its sites cancel. Its line is then very weak, and the error can be as large
+  as the line itself.
+
+The comparison does not cover temperatures below 77 K.
 """
 
+import math
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 
+from .cumulants import ComplexArray, Response
 from .provenance import ResultWarning
 from .series import FloatArray
-from .spectral import SpectralDensity, fourier_integrals, thermal_weight
-from .units import HBAR, thermal_energy
+from .spectral import SpectralDensity, thermal_weight
+from .units import HBAR, nyquist_energy, thermal_energy
 
 _LARGEST_REMAINDER = 1e-3
+_LINE_WIDTHS = 5.0
+"""Half the range that a line needs, in units of its standard deviation.
+
+Less than 1% of a line then lies outside, even if it has a weak vibrational sideband
+that is much further from its centre than the rest.
+"""
 
 
 class LineshapeWarning(ResultWarning):
@@ -48,14 +70,24 @@ class Spectrum:
     absorption_error: FloatArray | None = None
     fluorescence_error: FloatArray | None = None
 
+    def __post_init__(self) -> None:
+        """Reject lines without a peak, which only come from invalid input."""
+        lines = (self.energy, self.absorption, self.fluorescence)
+        errors = (self.absorption_error, self.fluorescence_error)
+        if not all(v is None or np.isfinite(v).all() for v in (*lines, *errors)):
+            msg = "the spectrum has values that are not finite"
+            raise ValueError(msg)
+
 
 @dataclass(frozen=True)
 class TimeGrid:
     """Times used to transform a lineshape function into a spectrum.
 
     Attributes:
-        step: Time step in fs. Spectra cover pi*hbar/step on either side of the
-            transition.
+        step: Time step in fs. Spectra cover pi*hbar/step on either side of the mean
+            site energy, and a grid that does not cover every line is rejected. Longer
+            steps save time for many coupled sites. Steps of 4 fs cover 4170 cm^-1 on
+            either side, and change such spectra by up to 0.2% of the peak.
         length: Total time in fs. It must be long enough for the lineshape function
             to decay, or the spectrum shows ripples.
         broadening: Extra Gaussian broadening (standard deviation) in cm^-1. It also
@@ -68,6 +100,17 @@ class TimeGrid:
     step: float = 1.0
     length: float = 2000.0
     broadening: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Reject times and widths that cannot give a spectrum."""
+        # NaN fails every comparison, so it is rejected as well.
+        ordered = 0.0 < self.step < self.length < math.inf
+        if not (ordered and 0.0 <= self.broadening < math.inf):
+            msg = (
+                "step must lie between 0 and length, and broadening be 0 or more; "
+                "none of them can be infinite"
+            )
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)
@@ -90,7 +133,7 @@ class DisorderSampling:
         if self.samples < 2:  # noqa: PLR2004
             msg = f"at least 2 samples are needed, got {self.samples}"
             raise ValueError(msg)
-        if not all(width >= 0.0 for width in self.widths):
+        if not all(0.0 <= width < math.inf for width in self.widths):
             msg = f"widths of the disorder must be zero or more, got {self.widths}"
             raise ValueError(msg)
 
@@ -98,33 +141,6 @@ class DisorderSampling:
         """Return an offset for each sample and site, in cm^-1."""
         noise = np.random.default_rng(self.seed)
         return noise.normal(size=(self.samples, len(self.widths))) * self.widths
-
-
-def lineshape_function(
-    density: SpectralDensity, temperature: float, times: FloatArray
-) -> NDArray[np.complexfloating]:
-    """Return the dimensionless lineshape function g(t).
-
-    g(t) is the integral over x = hbar*w of
-    J/x^2 [coth(x/2 k_B T) (1 - cos(x t/hbar)) + i (sin(x t/hbar) - x t/hbar)].
-
-    Args:
-        density: Spectral density of the site.
-        temperature: Temperature in K.
-        times: Times in fs.
-    """
-    thermal = thermal_energy(temperature)
-    x, steps = density.energy, np.diff(density.energy)
-    weight = thermal_weight(density, thermal)
-    even, odd = np.zeros_like(x), np.zeros_like(x)
-    even[1:] = weight[1:] / x[1:] ** 2
-    odd[1:] = density.over_energy[1:] / x[1:]
-    cosines, sines = fourier_integrals(x, even, odd, times)
-    real = np.trapezoid(even, x) - cosines
-    # At x = 0 the real integrand is finite even though its two parts are not.
-    real += 0.25 * steps[0] * weight[0] * (times / HBAR) ** 2
-    drift = np.trapezoid(odd * x, x) * times / HBAR
-    return np.asarray(real + 1j * (sines - drift))
 
 
 def spectrum(
@@ -168,7 +184,9 @@ def exciton_spectrum(
     system = _System(densities, temperature, dipoles, grid or TimeGrid())
     system.check(hamiltonian)
     centre = float(np.trace(hamiltonian)) / len(hamiltonian)
+    system.check_range(hamiltonian, centre)
     absorbed, emitted = system.signals(hamiltonian, centre)
+    system.check_decay(absorbed, emitted)
     offset, absorption = _transform(absorbed, system.grid.step)
     _, fluorescence = _transform(emitted, system.grid.step)
     return Spectrum(centre + offset, absorption, fluorescence)
@@ -185,7 +203,8 @@ def disordered_spectrum(  # noqa: PLR0913
 ) -> Spectrum:
     """Average the spectra of coupled sites over static disorder.
 
-    Each sample adds an offset to every site energy. Couplings stay fixed.
+    Each sample adds an offset to every site energy. Couplings stay fixed. With time
+    steps of 4 fs, a sample takes about 0.02 s for 8 sites and 1 s for 24 sites.
 
     Args:
         densities: Spectral density of each site.
@@ -206,11 +225,15 @@ def disordered_spectrum(  # noqa: PLR0913
     system.check(hamiltonian)
     centre = float(np.trace(hamiltonian)) / len(hamiltonian)
     samples = disorder.samples
-    mean = np.zeros((2, 4 * system.times.size))
+    disordered = hamiltonian + disorder.offsets()[:, None] * np.eye(len(hamiltonian))
+    system.check_range(disordered, centre)
+    signals = system.signals(hamiltonian, centre)
+    system.check_decay(*signals)
+    mean = np.zeros((2, 4 * signals[0].size))
     square = np.zeros_like(mean)
     energy: FloatArray = np.zeros(mean.shape[1])
-    for offset in disorder.offsets():
-        signals = system.signals(hamiltonian + np.diag(offset), centre)
+    for sample in disordered:
+        signals = system.signals(sample, centre)
         lines = [_transform(signal, system.grid.step) for signal in signals]
         energy = centre + lines[0][0]
         values = np.array([line for _, line in lines])
@@ -230,29 +253,81 @@ class _System:
         dipoles: FloatArray,
         grid: TimeGrid,
     ) -> None:
-        """Compute the lineshape function of each site once."""
+        """Compute what does not depend on the Hamiltonian once."""
         self.grid = grid
         self.dipoles = dipoles
-        self.thermal = thermal_energy(temperature)
-        self.times = np.arange(round(grid.length / grid.step)) * grid.step
         self.lams = np.array([d.reorganisation_energy for d in densities])
-        self.g = np.array(
-            [lineshape_function(d, temperature, self.times) for d in densities]
+        thermal = thermal_energy(temperature)
+        self.variances = np.array(
+            [np.trapezoid(thermal_weight(d, thermal), d.energy) for d in densities]
         )
-        self.damping = 0.5 * (grid.broadening * self.times / HBAR) ** 2
+        times = np.arange(round(grid.length / grid.step)) * grid.step
+        damping = 0.5 * (grid.broadening * times / HBAR) ** 2
+        self.response = Response(densities, temperature, grid.step, damping)
 
     def check(self, hamiltonian: FloatArray) -> None:
-        """Reject a Hamiltonian that does not fit the sites, and warn of ripples."""
+        """Reject a Hamiltonian that does not fit the sites."""
         sites = len(self.lams)
         if hamiltonian.shape != (sites, sites) or self.dipoles.shape != (sites, 3):
             shape = f"{sites}x{sites}"
             msg = f"{sites} sites need a {shape} Hamiltonian and {sites}x3 dipoles"
             raise ValueError(msg)
+        if not (np.isfinite(hamiltonian).all() and np.isfinite(self.dipoles).all()):
+            msg = "the Hamiltonian and the dipoles must be finite"
+            raise ValueError(msg)
         if not np.allclose(hamiltonian, hamiltonian.T):
             msg = "the Hamiltonian must be symmetric"
             raise ValueError(msg)
-        overlap = np.linalg.eigh(hamiltonian)[1].T ** 4
-        left = np.exp(-(overlap @ self.g.real)[:, -1] - self.damping[-1]).max()
+
+    def check_range(self, hamiltonians: FloatArray, centre: float) -> None:
+        """Reject a time step that is too long for the lines of any Hamiltonian.
+
+        The transform of a sampled signal repeats itself every 2*pi*hbar/step. A line
+        outside this range would appear at a wrong energy inside it.
+
+        Args:
+            hamiltonians: One or more Hamiltonians, along the first axes.
+            centre: Energy in cm^-1 at the centre of the range.
+        """
+        energies, states = np.linalg.eigh(hamiltonians)
+        squares = np.swapaxes(states, -1, -2) ** 2
+        absorbed = energies - centre
+        emitted = absorbed - 2.0 * (squares @ self.lams)
+        variances = squares @ self.variances + self.grid.broadening**2
+        # Noise in a spectral density can make a very small variance negative.
+        margin = _LINE_WIDTHS * np.sqrt(np.maximum(variances, 0.0))
+        reach = float(np.max(np.maximum(abs(absorbed), abs(emitted)) + margin))
+        covered = nyquist_energy(self.grid.step)
+        if reach > covered:
+            # Rounding down makes sure that the suggested step passes this check.
+            longest = math.floor(100.0 * math.pi * HBAR / reach) / 100.0
+            msg = (
+                f"the lines reach {reach:.0f} cm^-1 from the mean site energy, but "
+                f"steps of {self.grid.step:g} fs only cover {covered:.0f} cm^-1; use "
+                f"steps of at most {longest:g} fs"
+            )
+            raise ValueError(msg)
+
+    def signals(
+        self, hamiltonian: FloatArray, centre: float
+    ) -> tuple[ComplexArray, ComplexArray]:
+        """Return the signals of the absorption and of the fluorescence in time.
+
+        Args:
+            hamiltonian: Vertical site energies and couplings in cm^-1.
+            centre: Energy in cm^-1 that counts as zero frequency.
+        """
+        relative = hamiltonian - centre * np.eye(len(hamiltonian))
+        return self.response.signals(relative, self.dipoles @ self.dipoles.T)
+
+    def check_decay(self, *signals: ComplexArray) -> None:
+        """Warn of ripples if signals are left at the end of the time grid."""
+        sizes = np.abs(signals)
+        first = sizes[:, 0]
+        # Several lines can cancel each other at a single time.
+        last = sizes[:, -max(1, sizes.shape[1] // 20) :].max(axis=1)
+        # Sites without a transition dipole have no lines at all.
+        left = float(np.divide(last, first, out=np.zeros(2), where=first > 0.0).max())
         if left > _LARGEST_REMAINDER:
             msg = (
                 f"{left:.1%} of the lineshape is left after {self.grid.length:g} fs, "
@@ -260,36 +335,8 @@ class _System:
             )
             warnings.warn(msg, LineshapeWarning, stacklevel=3)
 
-    def signals(
-        self, hamiltonian: FloatArray, centre: float
-    ) -> tuple[NDArray[np.complexfloating], NDArray[np.complexfloating]]:
-        """Return the absorption and fluorescence signals in time.
 
-        Args:
-            hamiltonian: Vertical site energies and couplings in cm^-1.
-            centre: Energy in cm^-1 that counts as zero frequency.
-        """
-        energies, states = np.linalg.eigh(hamiltonian)
-        overlap = states.T**4
-        g, lams = overlap @ self.g, overlap @ self.lams
-        strengths = ((states.T @ self.dipoles) ** 2).sum(axis=1)
-        relaxed = energies - lams
-        weights = np.exp(-(relaxed - relaxed.min()) / self.thermal)
-        weights /= weights.sum()
-        turn = 1j * self.times / HBAR
-        absorbed = np.exp(-turn * (energies - centre)[:, None] - g - self.damping)
-        emitted = np.exp(
-            -turn * (energies - 2.0 * lams - centre)[:, None] - g.conj() - self.damping
-        )
-        return (
-            np.asarray(strengths @ absorbed),
-            np.asarray((weights * strengths) @ emitted),
-        )
-
-
-def _transform(
-    signal: NDArray[np.complexfloating], step: float
-) -> tuple[FloatArray, FloatArray]:
+def _transform(signal: ComplexArray, step: float) -> tuple[FloatArray, FloatArray]:
     """Return the real one-sided Fourier transform, normalised to signal(0)."""
     size = 4 * signal.size
     padded = np.zeros(size, dtype=complex)

@@ -8,8 +8,9 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from bathforge.dftb import DftbPlus
+from bathforge.dftb import DftbPlus, isolated_dftb
 from bathforge.series import FloatArray
+from bathforge.workers import EngineError
 
 BOHR = 0.529177210903
 """Size of one bohr in angstrom."""
@@ -138,3 +139,23 @@ def test_a_second_calculation_needs_the_first_to_be_closed(input_file: Path) -> 
     # Without this check, DFTB+ would stop the whole process.
     with pytest.raises(RuntimeError, match="close the other"):
         DftbPlus(input_file, "other.txt")
+
+
+def test_isolated_calculations_work_side_by_side_and_outlive_a_failure(
+    input_file: Path, tmp_path: Path
+) -> None:
+    atoms, places = FORMALDEHYDE / BOHR, PLACES / BOHR
+    with DftbPlus(input_file, "output.txt") as engine:
+        expected = engine.compute(atoms, CHARGES, places)
+    with (
+        isolated_dftb(input_file, tmp_path / "one") as one,
+        isolated_dftb(input_file, tmp_path / "two") as two,
+    ):
+        assert two(atoms, CHARGES, places).energy == expected.energy
+        with pytest.raises(EngineError, match="Atoms 2 and 1 too close together"):
+            one(np.zeros_like(atoms), CHARGES, places)
+        for compute in (one, two):
+            result = compute(atoms, CHARGES, places)
+            assert result.energy == pytest.approx(expected.energy, abs=1e-9)
+            assert result.gradient == pytest.approx(expected.gradient, abs=1e-8)
+    assert (tmp_path / "one" / "output.txt").exists()

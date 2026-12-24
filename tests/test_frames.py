@@ -13,7 +13,7 @@ import pytest
 
 from bathforge.__main__ import main
 from bathforge.frames import FrameData, read_frames, write_frames
-from bathforge.series import FloatArray, read_gaps
+from bathforge.series import FloatArray, GapSeries, read_gaps
 
 FRAMES = 1200
 
@@ -122,6 +122,32 @@ def test_the_analysis_needs_no_unit_or_timestep(tmp_path: Path) -> None:
     assert results["whole"] == results["parts"] == results["text"]
 
 
+@pytest.mark.parametrize("step", [0.1, 0.3, 0.7, 2.0])
+def test_the_same_frames_are_left_out_of_energies_and_couplings(step: float) -> None:
+    gaps = np.arange(100.0)
+    series = GapSeries((gaps,), step)
+    # Long runs have times with large rounding errors.
+    data = FrameData("run", ("A",), 1e9 + step * gaps, gaps.reshape(100, 1, 1))
+    for count in range(98):
+        for time in (count * step, float(f"{count * step:.6g}")):
+            assert series.without_start(time).shortest == 100 - count
+            assert data.without_start(time).times.size == 100 - count
+    assert data.without_start(1.5 * step).times.size == 98
+    for time in (-step, 100 * step):
+        with pytest.raises(ValueError, match=r"to discard|no frames after"):
+            data.without_start(time)
+
+
+def test_a_renamed_copy_of_a_trajectory_is_rejected(tmp_path: Path) -> None:
+    data = make_data()
+    copy = dataclasses.replace(data, trajectory="copy")
+    paths = [tmp_path / "run.h5", tmp_path / "copy.h5"]
+    for values, path in zip((data, copy), paths, strict=True):
+        write_frames(values, path)
+    with pytest.raises(ValueError, match="trajectory copy hold the same energies"):
+        read_gaps(paths)
+
+
 def test_an_interrupted_write_leaves_no_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,6 +254,11 @@ def test_files_with_another_layout_are_rejected(tmp_path: Path) -> None:
     with h5py.File(path, "a") as file:
         file.attrs.update(format="bathforge-frames", version=1)
     with pytest.raises(ValueError, match="is missing: sites, time, trajectory"):
+        read_frames([path])
+    with h5py.File(path, "a") as file:
+        file.attrs["trajectory"] = "other"
+        file["time"], file["sites"] = [0.0], [1.0]
+    with pytest.raises(ValueError, match=r"a\.h5 needs text for sites"):
         read_frames([path])
     with pytest.raises(ValueError, match=r"must end in \.h5 or \.hdf5"):
         write_frames(make_data(), tmp_path / "a.csv")
