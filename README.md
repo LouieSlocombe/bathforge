@@ -171,9 +171,14 @@ starts = 16                 # starting structures for QM/MM, spread over the run
 ```
 
 After an interruption, rerun the same command with the same inputs, settings,
-OpenMM version and hardware type to continue from the last checkpoint. Using
+OpenMM version and hardware type to continue from the last checkpoint. Leave the
+finished files in place, because the run stops if one is missing or cut short. Using
 `--overwrite` discards the checkpoints and starts over. Frames are saved without
 wrapping molecules into the periodic box.
+
+OpenMM checkpoints leave out the random numbers of the barostat. At constant pressure,
+the frames after an interruption therefore differ from those of a run without one, but
+they sample the same ensemble. A system without periodic boundaries needs `pressure = 0`.
 
 ### Python
 

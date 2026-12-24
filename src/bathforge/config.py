@@ -190,7 +190,8 @@ class DynamicsConfig:
 
     Attributes:
         system: OpenMM system as an XML file, without a barostat.
-        structure: PDB or mmCIF file with the atoms, positions and periodic box.
+        structure: PDB or mmCIF file with the atoms and positions. A periodic system
+            also needs its box here.
         output: Directory for the results.
         temperature: Temperature in K.
         duration: Length of the production run.
@@ -199,7 +200,8 @@ class DynamicsConfig:
             this much.
         timestep: Integration step.
         friction: Friction of the thermostat in 1/ps.
-        pressure: Pressure in bar, or 0 for a fixed volume.
+        pressure: Pressure in bar, or 0 for a fixed volume. A system that is not
+            periodic needs 0.
         restraints: Force constant in kJ/mol/nm^2 for each stage of the equilibration.
             They hold every heavy atom outside water and ions near its first position.
         stage_time: Length of each stage of the equilibration.

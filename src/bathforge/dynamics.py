@@ -3,12 +3,14 @@
 The production run is split into chunks that end with a checkpoint. Each chunk has its
 own files, and its checkpoint replaces the last one only when those files are complete.
 After an interruption, the unfinished chunk is repeated from the last checkpoint, so no
-frame is lost or saved twice.
+frame is lost or saved twice. The files of the finished chunks must still be there.
 """
 
 import csv
 import math
+from copy import copy
 from pathlib import Path
+from typing import Any
 
 import openmm
 from openmm import app, unit
@@ -30,11 +32,15 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     The output directory gets ``frames-<n>.dcd`` and ``log-<n>.csv`` for each chunk of
     the production run, ``equilibration.csv``, and ``start-<n>.cif`` for each starting
     structure. Molecules are not wrapped into the periodic box. ``run.json`` records
-    the software and inputs of every session that worked on the run.
+    the software and inputs of every session that worked on the run, and the size in
+    bytes of each finished file.
 
     A run that was interrupted continues from its last checkpoint. This needs the same
-    settings and input files, OpenMM version and type of hardware. An interrupted
-    equilibration starts again.
+    settings and input files, OpenMM version and type of hardware, and every file that
+    was finished before. An interrupted equilibration starts again. OpenMM checkpoints
+    leave out the random numbers of the barostat, so at constant pressure the frames
+    after an interruption differ from those of a run without one. Both sample the same
+    ensemble.
 
     Args:
         config: What to run.
@@ -51,34 +57,30 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     identity = {"config": dump_config(config), "inputs": session["inputs"]}
     simulation = _create_simulation(config)
     freedom = _degrees_of_freedom(simulation.system)
-    record = config.output / RUN
     done = None if overwrite else _finished_chunks(config.output)
     if done is None:
+        if not overwrite and any(config.output.glob("frames-*.dcd")):
+            msg = (
+                f"{config.output} has trajectories but no checkpoint to continue from; "
+                "choose another output directory"
+            )
+            raise FileExistsError(msg)
         output.start()
-        saved = {**identity, "sessions": [session]}
-        write_text(record, json_text(saved))
+        saved = {**identity, "sessions": [session], "chunks": []}
+        write_text(config.output / RUN, json_text(saved))
         _equilibrate(simulation, config, freedom)
-        _save_checkpoint(simulation, config.output, 0)
+        _finish_chunk(simulation, config, saved, 0)
         done = 0
     else:
-        saved = read_json(record)
-        if any(saved.get(key) != value for key, value in identity.items()):
-            msg = (
-                f"{config.output} holds an unfinished run with other settings or "
-                "inputs; choose another output directory"
-            )
-            raise ValueError(msg)
-        if done > config.chunks:
-            msg = f"checkpoint {done} is past the end of this {config.chunks}-chunk run"
-            raise ValueError(msg)
-        _load_checkpoint(simulation, config.output / _CHECKPOINT.format(done))
+        saved = _resume(simulation, config, identity, done)
         saved["sessions"].append(session)
-        write_text(record, json_text(saved))
+        write_text(config.output / RUN, json_text(saved))
     simulation.context.setParameter(_RESTRAINT, 0.0)
     starts = start_frames(config)
     for chunk in range(done + 1, config.chunks + 1):
         _run_chunk(simulation, config, chunk, freedom, starts)
-        _save_checkpoint(simulation, config.output, chunk)
+        _finish_chunk(simulation, config, saved, chunk)
+    _check_files(config.output, saved["chunks"])
     output.finish()
     return [
         config.output / f"frames-{chunk:05d}.dcd"
@@ -125,10 +127,28 @@ def _file_names(config: DynamicsConfig) -> list[str]:
     ]
 
 
+def _chunk_files(config: DynamicsConfig, chunk: int) -> list[str]:
+    """List the results of one chunk, where chunk 0 is the equilibration."""
+    if not chunk:
+        return ["equilibration.csv"]
+    last = chunk * config.frames_per_chunk
+    starts = start_frames(config).items()
+    return [
+        f"frames-{chunk:05d}.dcd",
+        f"log-{chunk:05d}.csv",
+        *(
+            f"start-{index}.cif"
+            for frame, index in starts
+            if last - config.frames_per_chunk < frame <= last
+        ),
+    ]
+
+
 def _create_simulation(config: DynamicsConfig) -> app.Simulation:
     """Set up the system with restraints, a thermostat and a barostat."""
     system = _read_system(config.system)
-    if any("Barostat" in force.getName() for force in system.getForces()):
+    # The type of a force is fixed, but anyone can change the name in getName().
+    if any(type(force).__name__.endswith("Barostat") for force in system.getForces()):
         msg = f"{config.system} already has a barostat; set pressure instead"
         raise ValueError(msg)
     structure = _read_structure(config.structure)
@@ -139,9 +159,22 @@ def _create_simulation(config: DynamicsConfig) -> app.Simulation:
             f"{config.structure} has {topology.getNumAtoms()} atoms"
         )
         raise ValueError(msg)
-    restraint = openmm.CustomExternalForce(
-        f"0.5*{_RESTRAINT}*periodicdistance(x, y, z, x0, y0, z0)^2"
-    )
+    box = topology.getPeriodicBoxVectors()
+    squared = "periodicdistance(x, y, z, x0, y0, z0)^2"
+    if not system.usesPeriodicBoundaryConditions():
+        if config.pressure:
+            msg = f"{config.system} is not periodic, so it needs pressure = 0"
+            raise ValueError(msg)
+        # Ignore a box that means nothing, such as the unit cube of an NMR structure.
+        topology.setPeriodicBoxVectors(None)
+        squared = "((x-x0)^2 + (y-y0)^2 + (z-z0)^2)"
+    elif box is None:
+        msg = f"{config.system} is periodic, but {config.structure} has no periodic box"
+        raise ValueError(msg)
+    else:
+        # OpenMM compares cutoffs with this box, which can differ in the XML file.
+        system.setDefaultPeriodicBoxVectors(*box)
+    restraint = openmm.CustomExternalForce(f"0.5*{_RESTRAINT}*{squared}")
     restraint.addGlobalParameter(_RESTRAINT, 0.0)
     for name in ("x0", "y0", "z0"):
         restraint.addPerParticleParameter(name)
@@ -163,9 +196,6 @@ def _create_simulation(config: DynamicsConfig) -> app.Simulation:
             else openmm.Platform.getPlatform(config.platform)
         )
         simulation = app.Simulation(topology, system, integrator, platform)
-        box = topology.getPeriodicBoxVectors()
-        if box is not None:
-            simulation.context.setPeriodicBoxVectors(*box)
         simulation.context.setPositions(positions)
     except openmm.OpenMMException as error:
         msg = f"OpenMM cannot set up the simulation: {error}"
@@ -232,18 +262,14 @@ def _run_chunk(
     log = config.output / f"log-{chunk:05d}.csv"
     before = (chunk - 1) * config.frames_per_chunk
     with frames.open("wb") as binary, log.open("w", encoding="utf-8") as text:
-        steps = config.steps_per_frame
+        # Count time in frames, because long runs have more steps than DCD can hold.
         trajectory = app.DCDFile(
-            binary,
-            simulation.topology,
-            config.timestep / 1000.0,
-            (before + 1) * steps,
-            steps,
+            binary, simulation.topology, config.save_every / 1000.0, before + 1
         )
         table = csv.writer(text, lineterminator="\n")
         table.writerow(_COLUMNS)
         for frame in range(before + 1, before + config.frames_per_chunk + 1):
-            _step(simulation, steps)
+            _step(simulation, config.steps_per_frame)
             # Wrapping would put molecules, such as counterions, in another image.
             state = simulation.context.getState(
                 positions=True, energy=True, enforcePeriodicBox=False
@@ -252,12 +278,13 @@ def _run_chunk(
             trajectory.writeModel(positions, periodicBoxVectors=box)
             table.writerow(_measure(state, frame * config.save_every, freedom))
             if frame in starts:
-                simulation.topology.setPeriodicBoxVectors(box)
+                # The writer of the trajectory reads the box of the topology as well.
+                topology = copy(simulation.topology)
+                if topology.getPeriodicBoxVectors() is not None:
+                    topology.setPeriodicBoxVectors(box)
                 path = config.output / f"start-{starts[frame]}.cif"
                 with path.open("w", encoding="utf-8") as file:
-                    app.PDBxFile.writeFile(
-                        simulation.topology, positions, file, keepIds=True
-                    )
+                    app.PDBxFile.writeFile(topology, positions, file, keepIds=True)
 
 
 def _step(simulation: app.Simulation, steps: int) -> None:
@@ -303,6 +330,67 @@ def _finished_chunks(directory: Path) -> int | None:
         if label.isdecimal() and path.name == _CHECKPOINT.format(int(label)):
             numbers.append(int(label))
     return max(numbers, default=None)
+
+
+def _resume(
+    simulation: app.Simulation,
+    config: DynamicsConfig,
+    identity: dict[str, Any],
+    done: int,
+) -> dict[str, Any]:
+    """Load the last checkpoint of a run, if its record and its files allow that."""
+    record = config.output / RUN
+    saved = read_json(record)
+    if any(saved.get(key) != value for key, value in identity.items()):
+        msg = (
+            f"{config.output} holds an unfinished run with other settings or "
+            "inputs; choose another output directory"
+        )
+        raise ValueError(msg)
+    if done > config.chunks:
+        msg = f"checkpoint {done} is past the end of this {config.chunks}-chunk run"
+        raise ValueError(msg)
+    if "chunks" not in saved:
+        # Earlier versions did not record sizes, so only a missing file is noticed.
+        saved["chunks"] = [_file_sizes(config, chunk) for chunk in range(done + 1)]
+    # The interruption can come between the record of a chunk and its checkpoint.
+    del saved["chunks"][done + 1 :]
+    if len(saved["chunks"]) <= done:
+        msg = f"{record} does not describe the files up to checkpoint {done}"
+        raise ValueError(msg)
+    _check_files(config.output, saved["chunks"])
+    _load_checkpoint(simulation, config.output / _CHECKPOINT.format(done))
+    return saved
+
+
+def _file_sizes(config: DynamicsConfig, chunk: int) -> dict[str, int]:
+    """Return the size in bytes of each file of a chunk."""
+    names = _chunk_files(config, chunk)
+    return {name: (config.output / name).stat().st_size for name in names}
+
+
+def _check_files(directory: Path, chunks: list[dict[str, int]]) -> None:
+    """Raise an error unless every file of the finished chunks is still complete."""
+    for sizes in chunks:
+        for name, size in sizes.items():
+            path = directory / name
+            found = path.stat().st_size if path.is_file() else None
+            if found != size:
+                state = "missing" if found is None else f"{found} bytes, not {size}"
+                msg = f"{path} is {state}; restore this finished file to continue"
+                raise ValueError(msg)
+
+
+def _finish_chunk(
+    simulation: app.Simulation,
+    config: DynamicsConfig,
+    saved: dict[str, Any],
+    chunk: int,
+) -> None:
+    """Record the files of a chunk before the checkpoint that follows them."""
+    saved["chunks"].append(_file_sizes(config, chunk))
+    write_text(config.output / RUN, json_text(saved))
+    _save_checkpoint(simulation, config.output, chunk)
 
 
 def _save_checkpoint(simulation: app.Simulation, directory: Path, chunk: int) -> None:
