@@ -17,6 +17,12 @@ HBAR: Final = 1.0 / (2.0 * math.pi * SPEED_OF_LIGHT)
 BOLTZMANN: Final = 0.695034800
 """Boltzmann constant in cm^-1/K."""
 
+BOHR: Final = 0.529177210544
+"""Atomic unit of length in angstrom."""
+
+DEBYE: Final = 2.541746473
+"""Atomic unit of dipole moment in debye."""
+
 ENERGY_UNITS: Final = MappingProxyType(
     {
         "cm-1": 1.0,
@@ -31,6 +37,9 @@ ENERGY_UNITS: Final = MappingProxyType(
 
 TIME_UNITS: Final = MappingProxyType({"fs": 1.0, "ps": 1e3, "ns": 1e6})
 """Length of each supported time unit in fs."""
+
+LENGTH_UNITS: Final = MappingProxyType({"angstrom": 1.0, "nm": 10.0, "bohr": BOHR})
+"""Size of each supported unit of length in angstrom."""
 
 
 def energy_factor(unit: str) -> float:
@@ -50,6 +59,16 @@ def time_factor(unit: str) -> float:
     except KeyError:
         known = ", ".join(TIME_UNITS)
         msg = f"unknown time unit {unit!r}; choose one of: {known}"
+        raise ValueError(msg) from None
+
+
+def length_factor(unit: str) -> float:
+    """Return the factor that converts a length in ``unit`` to angstrom."""
+    try:
+        return LENGTH_UNITS[unit]
+    except KeyError:
+        known = ", ".join(LENGTH_UNITS)
+        msg = f"unknown unit of length {unit!r}; choose one of: {known}"
         raise ValueError(msg) from None
 
 
