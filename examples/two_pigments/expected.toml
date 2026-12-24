@@ -26,7 +26,7 @@ mean_coupling = { value = 121.3, tolerance = 0.1, unit = "cm^-1" }
 [spectra]  # the highest absorption peak of each site and of the coupled pair
 peak_A = { value = 72223.0, tolerance = 2.0, unit = "cm^-1" }
 peak_B = { value = 72454.0, tolerance = 2.0, unit = "cm^-1" }
-peak_coupled = { value = 72501.0, tolerance = 2.0, unit = "cm^-1" }
+peak_coupled = { value = 72526.0, tolerance = 2.0, unit = "cm^-1" }
 
 [transfer]  # population of A at 50, 200 and 1000 fs, starting from B
 population_50 = { value = 0.442, tolerance = 0.005, unit = "" }

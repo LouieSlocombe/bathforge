@@ -1,12 +1,11 @@
 """Tests for correlations between the fluctuations of different sites."""
 
 import math
-import runpy
-from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
+from heom import DIPOLES, Pair, absorption, populations
+from shared_fluctuations import PAIRS, SLOW, share, transfer_time
 
 from bathforge.correlations import (
     CorrelationWarning,
@@ -120,66 +119,51 @@ def test_a_single_site_has_no_significant_pairs() -> None:
     assert result.significant() == {}
 
 
-@pytest.fixture(scope="module")
-def shared() -> dict[str, Any]:
-    """Return the functions of the script that tests shared fluctuations."""
-    root = Path(__file__).parents[1]
-    return runpy.run_path(str(root / "benchmarks" / "shared_fluctuations.py"))
-
-
-def single_line(shared: dict[str, Any], energy: FloatArray) -> FloatArray:
+def single_line(energy: FloatArray) -> FloatArray:
     """Return the exact absorption of one site with a dipole of 1 D at 0 cm^-1."""
-    density = evaluate([shared["SLOW"]], np.arange(0.0, 6000.0, 2.0))
-    result = spectrum(density, shared["TEMPERATURE"], 12000.0)
+    density = evaluate([SLOW], np.arange(0.0, 6000.0, 2.0))
+    result = spectrum(density, 300.0, 12000.0)
     return np.interp(energy + 12000.0, result.energy, result.absorption)
 
 
 @pytest.mark.parametrize("fraction", [0.0, 0.5])
-def test_shared_fluctuations_do_not_change_uncoupled_sites(
-    shared: dict[str, Any], fraction: float
-) -> None:
+def test_shared_fluctuations_do_not_change_uncoupled_sites(fraction: float) -> None:
     energy = np.arange(-600.0, 700.0, 5.0)
-    pair = shared["Pair"](0.0, 120.0)
-    line = shared["absorption"](
-        pair, shared["share"]([shared["SLOW"]], fraction), energy
-    )
-    expected = single_line(shared, energy) + single_line(shared, energy - 120.0)
+    sites = Pair(0.0, 120.0).hamiltonian
+    line = absorption(sites, share([SLOW], fraction), energy)
+    expected = single_line(energy) + single_line(energy - 120.0)
     assert line == pytest.approx(expected, abs=0.01 * expected.max())
 
 
-def test_a_bath_that_moves_both_sites_alike_does_not_relax_them(
-    shared: dict[str, Any],
-) -> None:
-    pair, times = shared["PAIRS"][0], np.arange(0.0, 1000.0, 4.0)
-    parts = shared["share"]([shared["SLOW"]], 1.0)
+def test_a_bath_that_moves_both_sites_alike_does_not_relax_them() -> None:
+    pair, times = PAIRS[0], np.arange(0.0, 1000.0, 4.0)
+    bath = share([SLOW], 1.0)
     split = math.hypot(pair.difference, 2.0 * pair.coupling)
     beat = np.sin(0.5 * split * times / HBAR) ** 2
     expected = 1.0 - (2.0 * pair.coupling / split) ** 2 * beat
-    assert shared["populations"](pair, parts, times) == pytest.approx(
-        expected, abs=1e-4
-    )
+    found = populations(pair.hamiltonian, bath, times)
+    assert found == pytest.approx(expected, abs=1e-4)
 
     energy = np.arange(-700.0, 800.0, 5.0)
     levels, states = np.linalg.eigh(pair.hamiltonian)
-    strengths = ((states.T @ shared["DIPOLES"]) ** 2).sum(axis=1)
+    strengths = ((states.T @ DIPOLES) ** 2).sum(axis=1)
     line = sum(
-        strength * single_line(shared, energy - level)
+        strength * single_line(energy - level)
         for strength, level in zip(strengths, levels, strict=True)
     )
-    assert shared["absorption"](pair, parts, energy) == pytest.approx(
-        line, abs=0.01 * np.max(line)
-    )
+    found = absorption(pair.hamiltonian, bath, energy)
+    assert found == pytest.approx(line, abs=0.01 * np.max(line))
 
 
-def test_only_large_correlations_change_energy_transfer(shared: dict[str, Any]) -> None:
+def test_only_large_correlations_change_energy_transfer() -> None:
     # The documentation of bathforge.correlations states these limits.
     times = np.arange(0.0, 6000.0, 4.0)
-    for pair, limit in zip(shared["PAIRS"], (-0.33, 0.08), strict=True):
+    for pair, limit in zip(PAIRS, (-0.33, 0.08), strict=True):
         runs = [
-            shared["populations"](pair, shared["share"]([shared["SLOW"]], c), times)
-            for c in (0.0, 0.1, 0.5)
+            populations(pair.hamiltonian, share([SLOW], fraction), times)
+            for fraction in (0.0, 0.1, 0.5)
         ]
-        time = [shared["transfer_time"](run, times) for run in runs]
+        time = [transfer_time(run, times) for run in runs]
         assert abs(time[0] / time[1] - 1.0) < 0.05
         assert np.abs(runs[1] - runs[0]).max() < 0.015
         assert time[0] / time[2] - 1.0 == pytest.approx(limit, abs=0.02)

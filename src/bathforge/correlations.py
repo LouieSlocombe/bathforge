@@ -10,8 +10,7 @@ sites like those of the FMO complex at 300 K:
 - A correlation coefficient of 0.1 changes rates of energy transfer by up to 5%, and
   absorption by up to 3% of its peak. The warning is enough, and nothing else is needed.
 - A coefficient of 0.3 changes rates by up to 16% and absorption by up to 11%. The
-  exciton spectra of bathforge differ from HEOM by up to 14% even if nothing is shared,
-  because they ignore relaxation. That is therefore the first thing to improve there.
+  exciton spectra of bathforge differ from HEOM by up to 5% even if nothing is shared.
 - HEOM calculations need a shared bath above about 0.1. The coefficient is not enough to
   set it up. With 0.5, rates change by -43% to +31%, depending on which motions are
   shared. Two shared motions can even cancel at equal times, and still change rates by

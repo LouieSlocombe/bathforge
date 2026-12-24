@@ -46,6 +46,7 @@ test = [
 minversion = "9.1"
 addopts = ["-ra", "--import-mode=importlib", "--cov", "--cov-report=term-missing"]
 testpaths = ["tests"]
+pythonpath = ["benchmarks"]
 strict = true
 # Fail on warnings raised by bathforge itself, not by third-party packages.
 filterwarnings = ["default", 'error:::bathforge(\..*)?$']

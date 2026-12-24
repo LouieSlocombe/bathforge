@@ -174,7 +174,14 @@ broadening = 50.0    # cm⁻¹
 ```
 
 The spectra cover πħ/`step` on either side of the mean site energy, or 16,678 cm⁻¹ for
-the default step of 1 fs. A step that is too long for a line is rejected.
+the default step of 1 fs. A step that is too long for a line is rejected. Longer steps
+save time when many coupled sites are sampled: with `step = 4.0`, a sample takes about
+1 s for 24 sites.
+
+Spectra of coupled sites include relaxation between the excitons. At 300 K and with
+reorganisation energies of up to 300 cm⁻¹, they differ from numerically exact ones by up
+to 12% of the peak. The documentation of `bathforge.spectra` lists where the errors are
+larger, such as for fluorescence at low temperatures.
 
 The analysis writes the Hamiltonian if it is given couplings and dipoles. To use other
 values, such as published ones, call `build_hamiltonian` and `write_hamiltonian` in
@@ -242,6 +249,7 @@ for site, bath in baths.items():
 | `bathforge.couplings` | Couplings and dipoles along a trajectory, from transition charges |
 | `bathforge.pigments` | Transition charges of pigments, and fits to excited states from PySCF |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
+| `bathforge.cumulants` | How coupled sites respond to light, and relaxation rates |
 | `bathforge.dynamics` | Classical dynamics with OpenMM |
 | `bathforge.dftb` | DFTB+ forces on atoms and on the point charges around them |
 | `bathforge.workers` | Run engines that may crash, and compute all frames in jobs that can resume |
