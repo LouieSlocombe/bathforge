@@ -84,6 +84,7 @@ def write_bath(bath: Bath, stem: str | Path) -> tuple[Path, Path]:
             "energy": modes.energy.tolist(),
             "reorganisation": modes.reorganisation.tolist(),
             "huang_rhys": modes.huang_rhys.tolist(),
+            "cutoff": modes.cutoff,
         },
         "metadata": dict(bath.metadata),
     }
@@ -125,7 +126,12 @@ def _restore_bath(columns: FloatArray, text: dict[str, Any]) -> Bath:
             None if fit.get("errors") is None else tuple(fit["errors"]),
         )
     if modes is not None:
-        modes = Modes(np.array(modes["energy"]), np.array(modes["reorganisation"]))
+        modes = Modes(
+            np.array(modes["energy"]),
+            np.array(modes["reorganisation"]),
+            # Files written before the cutoff was added have none.
+            modes.get("cutoff"),
+        )
     return Bath(
         SpectralDensity(energy, values, text["slope"]),
         text["temperature"],

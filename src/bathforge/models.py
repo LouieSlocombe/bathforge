@@ -15,7 +15,12 @@ from .spectral import Correlation, SpectralDensity, spectral_density
 from .units import HBAR, nyquist_energy, thermal_energy
 
 LARGEST_MISFIT = 0.1
-"""Largest relative error of C(t), and of lambda, for which a fit gives no warning."""
+"""Largest relative error of C(t), and of lambda, for which a fit gives no warning.
+
+The same limit holds for the part of lambda that the modes of a fit leave out.
+"""
+_GRID_STEP = 0.02
+"""Spacing of the grid for a peak, in units of its width near its centre."""
 
 
 class FitWarning(ResultWarning):
@@ -302,10 +307,13 @@ class Modes:
     Attributes:
         energy: Mode energies e in cm^-1.
         reorganisation: Reorganisation energy of each mode in cm^-1.
+        cutoff: Highest energy of the bath that the modes stand for, in cm^-1. They
+            leave out anything above it. ``None`` if it is not known.
     """
 
     energy: FloatArray
     reorganisation: FloatArray
+    cutoff: float | None = None
 
     @property
     def huang_rhys(self) -> FloatArray:
@@ -322,7 +330,9 @@ def discretise(density: SpectralDensity, count: int) -> Modes:
     """Replace a spectral density by modes with equal reorganisation energies.
 
     Mode energies are chosen so that the modes keep both the reorganisation energy
-    and the integral of J, which sets the shortest-time behaviour of the bath.
+    and the integral of J, which sets the shortest-time behaviour of the bath. Both are
+    integrated on the grid of the density, which has to resolve its peaks. For a fit,
+    `discretise_fit` takes care of that.
 
     Raises:
         ValueError: If J is negative anywhere, as can happen for noisy data. Fit the
@@ -341,6 +351,51 @@ def discretise(density: SpectralDensity, count: int) -> Modes:
     moment = np.append(0.0, np.cumsum(0.5 * widths * (values[1:] + values[:-1])))
     edges = np.linspace(0.0, area[-1], count + 1)
     reorganisation = np.diff(edges)
-    return Modes(
-        np.diff(np.interp(edges, area, moment)) / reorganisation, reorganisation
-    )
+    energy = np.diff(np.interp(edges, area, moment)) / reorganisation
+    return Modes(energy, reorganisation, float(density.energy[-1]))
+
+
+def discretise_fit(result: Fit, count: int, cutoff: float) -> Modes:
+    """Replace a fit by modes with equal reorganisation energies; see `discretise`.
+
+    A fitted vibration can be much narrower than the grid of the spectral density. The
+    integrals here use a grid that follows the peaks of the fit instead.
+
+    Args:
+        result: The fit.
+        count: Number of modes.
+        cutoff: Highest energy to include in cm^-1. The fit extends to any energy, but
+            the data behind it only reach `bathforge.units.nyquist_energy`.
+
+    Warns:
+        FitWarning: If more than `LARGEST_MISFIT` of the reorganisation energy of the
+            fit lies above the cutoff, so that the modes leave it out.
+    """
+    modes = discretise(evaluate(result.terms, _peak_grid(result, cutoff)), count)
+    lost = 1.0 - float(modes.reorganisation.sum()) / result.reorganisation_energy
+    if lost > LARGEST_MISFIT:
+        msg = (
+            f"the modes leave out {lost:.0%} of the reorganisation energy of the fit, "
+            f"which lies above their cutoff of {cutoff:.0f} cm^-1; use frames that are "
+            "closer together"
+        )
+        warnings.warn(msg, FitWarning, stacklevel=2)
+    return modes
+
+
+def _peak_grid(result: Fit, cutoff: float) -> FloatArray:
+    """Return energies from 0 to the cutoff that are dense around each fitted peak."""
+    peaks = [(0.0, term.width) for term in result.drude]
+    for term in result.brownian:
+        # J/(hbar*w) peaks near its poles. Without oscillation, both lie at zero.
+        root = np.emath.sqrt(term.energy**2 - 0.25 * term.width**2)
+        poles = [0.5j * term.width + root, 0.5j * term.width - root]
+        peaks += [(abs(pole.real), abs(pole.imag)) for pole in poles]
+    parts = [np.array([0.0, cutoff])]
+    for centre, width in peaks:
+        # The spacing is even within the peak and grows in proportion outside it.
+        first, last = np.arcsinh((parts[0] - centre) / width)
+        steps = np.linspace(first, last, 2 + int((last - first) / _GRID_STEP))
+        parts.append(centre + width * np.sinh(steps[1:-1]))
+    grid = np.unique(np.concatenate(parts))
+    return grid[(grid >= 0.0) & (grid <= cutoff)]

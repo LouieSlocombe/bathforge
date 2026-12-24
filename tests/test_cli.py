@@ -240,6 +240,39 @@ def test_one_site_needs_no_correlations(config: Path) -> None:
     assert not (config.parent / "results" / "correlations.json").exists()
 
 
+def test_modes_keep_a_vibration_narrower_than_the_grid(config: Path) -> None:
+    time = 5.0 * np.arange(6000)
+    gaps = 12500.0 + 200.0 * np.cos(740.0 * time / HBAR)
+    np.savetxt(config.parent / "run1.csv", gaps, header="A", comments="")
+    text = config.read_text().replace(', "run2.csv"', "")
+    config.write_text(text.replace("modes = 4", "modes = 50"))
+    assert main(["analyse", str(config)]) == 0
+    bath = read_bath(config.parent / "results" / "A")
+    assert bath.fit is not None
+    assert bath.fit.brownian[0].width < 0.01 * bath.density.energy[1]
+    assert bath.modes is not None
+    assert bath.modes.reorganisation.sum() == pytest.approx(
+        bath.fit.reorganisation_energy, rel=0.01
+    )
+    assert bath.modes.cutoff == pytest.approx(np.pi * HBAR / 5.0)
+
+
+def test_modes_that_lose_part_of_the_bath_are_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A width of 800 cm^-1 is a relaxation time of 6.6 fs, little more than a frame.
+    noise = np.random.default_rng(5).normal(size=6000) * np.sqrt(1.0 - 0.47**2)
+    for frame in range(1, noise.size):
+        noise[frame] += 0.47 * noise[frame - 1]
+    np.savetxt(config.parent / "run1.csv", noise, header="A", comments="")
+    text = config.read_text().replace(', "run2.csv"', "")
+    config.write_text(text.replace("brownian = 1", "drude = 1"))
+    assert main(["analyse", str(config)]) == 0
+    assert "warning: A: the modes leave out 14%" in capsys.readouterr().err
+    [warning] = read_bath(config.parent / "results" / "A").metadata["warnings"]
+    assert "above their cutoff of 3336 cm^-1" in warning
+
+
 def test_a_poor_fit_is_reported(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -248,8 +281,10 @@ def test_a_poor_fit_is_reported(
     shown = capsys.readouterr()
     assert "    fit: " in shown.out
     assert "bathforge: warning: A: the fit misses C(t) by" in shown.err
-    [warning] = read_bath(config.parent / "results" / "B").metadata["warnings"]
-    assert "try other numbers of terms" in warning
+    # One broad term for a vibration also reaches beyond the cutoff of the modes.
+    fit, modes = read_bath(config.parent / "results" / "B").metadata["warnings"]
+    assert "try other numbers of terms" in fit
+    assert "the modes leave out 21%" in modes
 
 
 def test_missing_frames_are_reported(

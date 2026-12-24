@@ -51,7 +51,7 @@ class AnalysisConfig:
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
-            least one term.
+            least one term. See `bathforge.models.discretise_fit`.
     """
 
     files: tuple[Path, ...]

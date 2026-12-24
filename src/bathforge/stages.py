@@ -14,7 +14,7 @@ from .correlations import SiteCorrelations, correlate_sites
 from .disorder import slow_disorder
 from .export import Bath, read_bath, write_bath, write_spectrum
 from .hamiltonian import ExcitonHamiltonian, read_hamiltonian
-from .models import discretise, evaluate, fit
+from .models import discretise_fit, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
 from .results import SAFE_NAME, Output, analysis_sites
 from .series import GapSeries, read_gaps
@@ -27,6 +27,7 @@ from .spectra import (
     spectrum,
 )
 from .spectral import autocorrelation, lag_count
+from .units import nyquist_energy
 
 _CORRELATIONS = "correlations"
 _COUPLED = "coupled"
@@ -273,7 +274,7 @@ def _analyse_site(
         fitted = fit(correlation, config.temperature, config.drude, config.brownian)
         fitted = fit_errors(series, settings, fitted)
     if fitted is not None and config.modes:
-        modes = discretise(evaluate(fitted.terms, result.density.energy), config.modes)
+        modes = discretise_fit(fitted, config.modes, nyquist_energy(series.timestep))
     return Bath(
         result.density,
         config.temperature,

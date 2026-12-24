@@ -106,6 +106,7 @@ def test_files_hold_everything(tmp_path: Path) -> None:
     assert back.modes.reorganisation.sum() == pytest.approx(
         density.reorganisation_energy
     )
+    assert back.modes.cutoff == GRID[-1]
     assert (back.temperature, back.reorganisation_error) == (300.0, 1.5)
     assert back.metadata == {"source": "test"}
 
@@ -116,20 +117,23 @@ def test_files_without_optional_parts(tmp_path: Path) -> None:
     assert (back.error, back.fit, back.modes) == (None, None, None)
 
 
-def test_fits_saved_without_errors_are_read(tmp_path: Path) -> None:
+def test_files_from_earlier_versions_are_read(tmp_path: Path) -> None:
     fitted = fit(classical_correlation(TERMS, 300.0, 400, 5.0), 300.0, 1, 1)
     known = replace(fitted, errors=({"width": 1.0}, {"width": 2.0}))
-    stem = tmp_path / "bath"
-    _, path = write_bath(Bath(evaluate(TERMS, GRID), 300.0, fit=known), stem)
+    stem, density = tmp_path / "bath", evaluate(TERMS, GRID)
+    bath = Bath(density, 300.0, fit=known, modes=discretise(density, 5))
+    _, path = write_bath(bath, stem)
     back = read_bath(stem).fit
     assert back is not None
     assert asdict(back) == asdict(known)
     text = json.loads(path.read_text())
-    del text["fit"]["errors"]
+    del text["fit"]["errors"], text["modes"]["cutoff"]
     path.write_text(json.dumps(text))
-    back = read_bath(stem).fit
-    assert back is not None
-    assert asdict(back) == asdict(fitted)
+    old = read_bath(stem)
+    assert old.fit is not None
+    assert asdict(old.fit) == asdict(fitted)
+    assert old.modes is not None
+    assert old.modes.cutoff is None
 
 
 def test_other_conventions_are_not_read(tmp_path: Path) -> None:

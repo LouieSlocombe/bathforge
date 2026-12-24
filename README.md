@@ -113,6 +113,11 @@ Each fitted parameter has a standard error. A warning is given when the fit miss
 by more than 10% of C(0), or λ by more than 10%. `bathforge.analysis.compare_fits`
 helps to choose the number of terms, by testing each choice on data left out of the fit.
 
+The discrete modes share the reorganisation energy of the fit equally. They leave out
+the part of the fit above their `cutoff`, which is the highest energy that the frames
+resolve (πħ/`timestep`, or 3336 cm⁻¹ for frames every 5 fs). A warning is given when
+that part is more than 10% of λ.
+
 The columns of a file must come from the same trajectory. With two or more sites,
 `correlations.json` holds the correlation coefficients between their fluctuations. A
 warning is given when a correlation is too large to be chance, because spectra and HEOM
