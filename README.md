@@ -50,6 +50,9 @@ output directory for each stage.
 | `bathforge spectra bath.toml` | `[spectra]` | A completed analysis directory |
 | `bathforge dynamics bath.toml` | `[dynamics]` | An OpenMM system and its starting structure |
 
+The [example](examples/two_pigments/README.md) takes a small system through every stage
+and lists the numbers to expect. Use it to check an installation.
+
 Each finished run writes `config.toml` with the settings and `manifest.txt` with
 the result filenames. Keep both files with the results. For example, to repeat
 an analysis and replace its previous results, run
@@ -96,8 +99,9 @@ if it has another name, and `time_unit` if the times are not in fs.
 Files ending in `.h5` or `.hdf5` hold their unit, times and site names, so you can omit
 `unit` and `timestep`. Several HDF5 files can hold the parts of one trajectory. A gap
 between the parts is an error, but a missing first or last part only makes the
-trajectory shorter. `bathforge.frames` writes these files and describes the layout. The
-planned stages for excitation energies and couplings will use it too.
+trajectory shorter. `bathforge.frames` writes these files and describes the layout. There
+is no command for the excitation energies yet, but the
+[example](examples/two_pigments/README.md) shows how to compute them with PySCF.
 
 Write `nan` for a frame whose energy is missing, and do not delete the row, which
 would shift every later frame in time. Up to 10 missing frames in a row are predicted
@@ -202,7 +206,8 @@ After an interruption or a failed force calculation, rerun the same command with
 same inputs, settings, OpenMM version and hardware type to continue from the last
 checkpoint. Leave the finished files in place, because the run stops if one is missing
 or cut short. Using `--overwrite` discards the checkpoints and starts over. Frames are
-saved without wrapping molecules into the periodic box.
+saved without wrapping molecules into the periodic box. Use
+`bathforge.dynamics.read_trajectory` to read them.
 
 OpenMM checkpoints leave out the random numbers of the barostat. At constant pressure,
 the frames after an interruption therefore differ from those of a run without one, but
