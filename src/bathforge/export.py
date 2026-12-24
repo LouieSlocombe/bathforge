@@ -1,5 +1,6 @@
 """Export baths to plain files and to other codes."""
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import chain
@@ -28,6 +29,11 @@ CONVENTION = (
     "lambda = int_0^inf J(w)/w dw; C(t) = hbar int_0^inf J(w) "
     "[coth(beta hbar w/2) cos(w t) - i sin(w t)] dw"
 )
+_NEARLY_CRITICAL = 1e-4
+"""Relative distance that exports to QuTiP keep from critical damping.
+
+QuTiP's expansions divide by the frequency of the damped vibration, which is zero there.
+"""
 _BATH_COLUMNS = ("energy", "J", "J_error")
 _LINESHAPE = (
     "lineshapes without frequency prefactors: absorption cross-sections need a further "
@@ -220,12 +226,17 @@ def _read_columns(path: Path) -> tuple[tuple[str, ...], FloatArray]:
 def qutip_environments(
     terms: Sequence[Term], temperature: float
 ) -> list[BosonicEnvironment]:
-    """Return one QuTiP environment per analytic term, for use with HEOM.
+    """Return QuTiP environments that add up to the analytic terms, for use with HEOM.
 
     QuTiP writes C(t) with a leading factor 1/pi, so its J is pi times larger than
     J in bathforge. The environments use hbar = k_B = 1 with energies in cm^-1:
     write the system Hamiltonian in cm^-1, and multiply QuTiP times by
     `QUTIP_TIME_UNIT` to get fs.
+
+    Each term gives one environment, or two if it is a vibration whose width is at
+    least twice its energy. Such a vibration does not oscillate, and the expansions
+    of QuTiP only work for those that do. Use both environments together: one of
+    them has a negative J that cancels part of the other.
 
     Raises:
         TypeError: If QuTiP has no analytic form for a term.
@@ -242,6 +253,15 @@ def qutip_environments(
         match term:
             case DrudeLorentz(width=width):
                 environments.append(DrudeLorentzEnvironment(thermal, lam, width))
+            case UnderdampedBrownian(energy=energy, width=width) if (
+                width > 2.0 * (1.0 - _NEARLY_CRITICAL) * energy
+            ):
+                environments += [
+                    DrudeLorentzEnvironment(
+                        thermal, part.reorganisation_energy, part.width
+                    )
+                    for part in _overdamped_parts(term)
+                ]
             case UnderdampedBrownian(energy=energy, width=width):
                 # Matching pi J to QuTiP's lam^2 g x / (...) gives lam^2 = 2 lambda e^2.
                 strength = float(np.sqrt(2.0 * lam) * energy)
@@ -252,6 +272,23 @@ def qutip_environments(
                 msg = f"QuTiP has no analytic environment for {type(term).__name__}"
                 raise TypeError(msg)
     return environments
+
+
+def _overdamped_parts(
+    term: UnderdampedBrownian,
+) -> tuple[DrudeLorentz, DrudeLorentz]:
+    """Return the two overdamped terms whose sum is a vibration that never oscillates.
+
+    Their widths are the two decay rates of the vibration. At critical damping these
+    are equal and both reorganisation energies would be infinite, so the width is
+    raised by 0.01%. HEOM stays stable that close to it.
+    """
+    energy = term.energy
+    half = max(0.5 * term.width, (1.0 + _NEARLY_CRITICAL) * energy)
+    fast = half + math.sqrt(half**2 - energy**2)
+    slow = energy**2 / fast
+    scale = term.reorganisation_energy / (fast - slow)
+    return DrudeLorentz(scale * fast, slow), DrudeLorentz(-scale * slow, fast)
 
 
 def qutip_system(

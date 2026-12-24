@@ -31,6 +31,10 @@ from bathforge.spectral import quantum_correlation
 
 GRID = np.arange(0.0, 3000.0, 2.0)
 TERMS = (DrudeLorentz(35.0, 53.0), UnderdampedBrownian(20.0, 740.0, 30.0))
+# A width of 200 cm^-1 is the critical damping of a vibration at 100 cm^-1.
+DAMPED = [
+    UnderdampedBrownian(50.0, 100.0, width) for width in (199.0, 200.0, 201.0, 1000.0)
+]
 
 
 class Unknown:
@@ -47,25 +51,30 @@ class Unknown:
         return np.ones_like(times)
 
 
-@pytest.mark.parametrize("term", TERMS)
+@pytest.mark.parametrize("term", [*TERMS, *DAMPED])
 def test_qutip_recovers_the_reorganisation_energy(term: Term) -> None:
-    environment = qutip_environments([term], 300.0)[0]
+    environments = qutip_environments([term], 300.0)
     x = np.geomspace(1e-3, 1e7, 200_001)
-    lam = np.trapezoid(environment.spectral_density(x) / x, x) / np.pi
+    total = sum(e.spectral_density(x) for e in environments)
+    lam = np.trapezoid(total / x, x) / np.pi
     assert lam == pytest.approx(term.reorganisation_energy, rel=1e-3)
-    assert environment.spectral_density(GRID[1:]) == pytest.approx(
-        np.pi * evaluate([term], GRID).values[1:]
+    # The export raises the width at critical damping by 0.01%.
+    assert sum(e.spectral_density(GRID[1:]) for e in environments) == pytest.approx(
+        np.pi * evaluate([term], GRID).values[1:], rel=2e-4
     )
 
 
-@pytest.mark.parametrize("term", TERMS)
+@pytest.mark.parametrize("term", [*TERMS, *DAMPED])
 def test_qutip_expansion_has_the_same_correlation_function(term: Term) -> None:
     # HEOM uses this expansion. QuTiP's correlation_function() is less accurate for
     # vibrations, because it cuts the frequency integral off at w0 + 25 gamma.
     times = np.array([20.0, 50.0, 120.0, 300.0])
-    environment = qutip_environments([term], 300.0)[0]
-    expansion = environment.approximate("matsubara", Nk=100)
-    theirs = expansion.correlation_function(times / QUTIP_TIME_UNIT)
+    theirs = sum(
+        environment.approximate("matsubara", Nk=100).correlation_function(
+            times / QUTIP_TIME_UNIT
+        )
+        for environment in qutip_environments([term], 300.0)
+    )
     wide = np.append(0.0, np.geomspace(0.01, 60000.0, 40000))
     ours = quantum_correlation(evaluate([term], wide), 300.0, times)
     # The slow Drude tail beyond the end of the grid accounts for the 0.1%.
