@@ -304,6 +304,45 @@ def test_missing_frames_are_reported(
     assert "1 of 12000 frames have no energy" in capsys.readouterr().err
 
 
+def test_a_constant_site_is_analysed_with_the_others(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for run in (1, 2):
+        path = config.parent / f"run{run}.csv"
+        values = np.loadtxt(path, skiprows=1)
+        values[:, 1] = 12500.1
+        np.savetxt(path, values, header="A B", comments="")
+    text = config.read_text().replace("brownian = 1\nmodes = 4\n", "")
+    config.write_text(text + "fractions = [0.75]\nstrides = [2]\n")
+    assert main(["analyse", str(config)]) == 0
+    shown = capsys.readouterr()
+    assert "B  0.0 +/- 0.0\n" in shown.out
+    assert shown.out.count("0.0, J differs by 0%") == 2
+    assert shown.err == ""
+    shared = json.loads((config.parent / "results" / "correlations.json").read_text())
+    assert shared["coefficients"][0][1] == shared["errors"][0][1] == 0.0
+
+
+def test_too_few_energies_name_the_site(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshots = config.parent / "snapshots.csv"
+    config.write_text(
+        config.read_text() + 'snapshots = ["snapshots.csv"]\nsnapshot_spacing = 1e5\n'
+    )
+    values = np.random.default_rng(2).normal(12500.0, 100.0, (40, 2))
+    for kept, message in (
+        (2, "error: B: 38 of 40 snapshots have no energy"),
+        (0, "snapshots.csv needs an energy in 2+ frames"),
+    ):
+        values[kept:, 1] = np.nan
+        np.savetxt(snapshots, values, header="A B", comments="")
+        assert main(["analyse", str(config)]) == 1
+        assert message in (shown := capsys.readouterr().err)
+        assert "B: " in shown
+        assert not (config.parent / "results").exists()
+
+
 def test_the_discarded_time_is_recorded(config: Path) -> None:
     config.write_text(config.read_text() + "discard = 4998.0\n")
     assert main(["analyse", str(config)]) == 0

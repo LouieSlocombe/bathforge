@@ -271,6 +271,19 @@ def test_convergence_improves_with_more_data() -> None:
     assert points[3].difference < 0.1
 
 
+def test_a_gap_that_never_changes_has_no_bath() -> None:
+    # The mean of these numbers differs from them by rounding.
+    gap = np.full(2000, 12500.1)
+    assert gap.mean() != gap[0]
+    gap[7] = math.nan
+    series, settings = GapSeries((gap,), TIMESTEP), Settings(300.0, max_lag=500.0)
+    result = estimate(series, settings)
+    assert result.density.reorganisation_energy == 0.0
+    assert result.reorganisation_error == 0.0
+    points = convergence(series, settings, fractions=[0.5, 0.75], strides=[2, 4])
+    assert [point.difference for point in points] == [0.0] * 4
+
+
 def test_discarding_the_start_removes_a_drift() -> None:
     settings = Settings(300.0)
     [gap] = drude_gaps(np.random.default_rng(2), frames=6000)

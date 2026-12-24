@@ -152,7 +152,10 @@ def fluctuation(replica: FloatArray) -> tuple[FloatArray, FloatArray]:
     products. The second array gives the number of terms in that sum.
     """
     valid = ~np.isnan(replica)
-    return np.where(valid, replica - np.nanmean(replica), 0.0), valid.astype(np.float64)
+    # The mean of equal numbers can differ from them by rounding. Taking one of them
+    # off first makes the deviation of a constant exactly zero.
+    shifted = replica - replica[valid.argmax()]
+    return np.where(valid, shifted - np.nanmean(shifted), 0.0), valid.astype(np.float64)
 
 
 def lag_count(series: GapSeries, max_lag: float | None) -> int:

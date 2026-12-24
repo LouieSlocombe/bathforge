@@ -38,7 +38,8 @@ class AnalysisConfig:
         window: Damping of C(t): ``none``, ``gaussian`` or ``hann``.
         correction: Quantum correction: ``harmonic`` or ``standard``.
         highest_mode: Highest vibration in the simulation, in cm^-1.
-        max_missing: Largest fraction of the frames of a site that may be ``nan``.
+        max_missing: Largest fraction of the frames of a site that may be ``nan``. It
+            holds for the snapshots as well.
         fractions: Fractions of each trajectory to repeat the analysis with, as a
             check of convergence. None by default.
         strides: Frame spacings to repeat the analysis with, as multiples of

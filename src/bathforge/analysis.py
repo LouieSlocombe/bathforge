@@ -94,7 +94,8 @@ class ConvergencePoint:
         timestep: Frame spacing used, in fs.
         density: Spectral density from this part of the data.
         difference: Integral of abs(J - J_all)/(hbar*w) over the shared frequency
-            range, relative to the full reorganisation energy.
+            range, relative to the full reorganisation energy. It is 0 for a gap that
+            never changes, which has no reorganisation energy.
     """
 
     fraction: float
@@ -130,12 +131,7 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
     Raises:
         ValueError: If more than ``max_missing`` of the frames lack an energy.
     """
-    if series.missing > settings.max_missing * series.frames:
-        msg = (
-            f"{series.missing} of {series.frames} frames have no energy, more than the "
-            f"allowed fraction of {settings.max_missing:g}"
-        )
-        raise ValueError(msg)
+    check_missing(series, settings.max_missing)
     limit = nyquist_energy(series.timestep)
     if limit < settings.highest_mode:
         msg = (
@@ -153,6 +149,22 @@ def analyse(series: GapSeries, settings: Settings) -> SpectralDensity:
         )
         warnings.warn(msg, DriftWarning, stacklevel=2)
     return _transform(autocorrelation(series, settings.max_lag), settings)
+
+
+def check_missing(series: GapSeries, allowed: float, frames: str = "frames") -> None:
+    """Raise an error if too many frames lack an energy.
+
+    Args:
+        series: Energy gaps of one site.
+        allowed: Largest fraction of the frames without an energy.
+        frames: What to call the frames in the message.
+    """
+    if series.missing > allowed * series.frames:
+        msg = (
+            f"{series.missing} of {series.frames} {frames} have no energy, more than "
+            f"the allowed fraction of {allowed:g}"
+        )
+        raise ValueError(msg)
 
 
 def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
@@ -355,7 +367,8 @@ def convergence(
         other = np.interp(full.energy[shared], density.energy, density.over_energy)
         gap = np.abs(other - full.over_energy[shared])
         difference = float(np.trapezoid(gap, full.energy[shared]))
-        difference /= full.reorganisation_energy
+        if difference:
+            difference /= full.reorganisation_energy
         points.append(ConvergencePoint(fraction, part.timestep, density, difference))
     lengths, spacings = points[: len(fractions)], points[len(fractions) :]
     if lengths:

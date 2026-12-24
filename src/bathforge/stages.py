@@ -278,7 +278,7 @@ def _analyse_site(
         points = convergence(series, settings, config.fractions, config.strides)
     disorder = None
     if snapshots is not None:
-        slow = slow_disorder(snapshots, series, config.max_lag)
+        slow = slow_disorder(snapshots, series, config.max_lag, config.max_missing)
         disorder = {**asdict(slow), "width": slow.width}
     fitted = modes = None
     if config.drude + config.brownian:

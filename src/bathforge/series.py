@@ -53,11 +53,16 @@ class GapSeries:
             msg = "each trajectory needs one name"
             raise ValueError(msg)
         for index, replica in enumerate(self.replicas):
-            if replica.ndim != 1 or np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
-                msg = f"trajectory {index} must be one-dimensional with 2+ frames"
+            known = self.trajectories
+            name = known[index] if known else f"trajectory {index}"
+            if replica.ndim != 1:
+                msg = f"{name} must be one-dimensional"
+                raise ValueError(msg)
+            if np.count_nonzero(~np.isnan(replica)) < _MIN_FRAMES:
+                msg = f"{name} needs an energy in {_MIN_FRAMES}+ frames"
                 raise ValueError(msg)
             if np.isinf(replica).any():
-                msg = f"trajectory {index} contains infinite energies"
+                msg = f"{name} contains infinite energies"
                 raise ValueError(msg)
 
     @classmethod
@@ -194,12 +199,15 @@ def read_gaps(
             raise ValueError(msg)
         known[checksum] = label
     labels = tuple(label for label, _, _ in trajectories)
-    return {
-        name: GapSeries(
-            tuple(data[:, i] for _, _, data in trajectories), timestep, labels
-        )
-        for i, name in enumerate(names)
-    }
+    sites = {}
+    for i, name in enumerate(names):
+        replicas = tuple(data[:, i] for _, _, data in trajectories)
+        try:
+            sites[name] = GapSeries(replicas, timestep, labels)
+        except ValueError as error:
+            msg = f"site {name}: {error}"
+            raise ValueError(msg) from error
+    return sites
 
 
 def _stored_gaps(data: FrameData, timestep: float) -> tuple[str, list[str], FloatArray]:
