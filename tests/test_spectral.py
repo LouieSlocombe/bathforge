@@ -216,7 +216,9 @@ def test_gaps_are_read_from_text_and_binary_files(tmp_path: Path) -> None:
     text.write_text(
         "# frames of 5 fs\nA, B\n1.50, 1.60\n1.51, 1.61\n1.52, 1.59 # end\n"
     )
-    named = read_gaps([text, text], 5.0, "eV")
+    other = tmp_path / "other.csv"
+    other.write_text("A,B\n1.50,1.60\n1.52,1.59\n1.51,1.61\n")
+    named = read_gaps([text, other], 5.0, "eV")
     assert list(named) == ["A", "B"]
     assert len(named["B"].replicas) == 2
     assert named["A"].mean == pytest.approx(1.51 * 8065.543937)
@@ -232,6 +234,19 @@ def test_gaps_are_read_from_text_and_binary_files(tmp_path: Path) -> None:
     assert list(read_gaps([tmp_path / "c.dat"], 1.0)) == ["site1", "site2"]
     with pytest.raises(ValueError, match="has sites"):
         read_gaps([text, tmp_path / "c.dat"], 1.0)
+
+
+def test_a_trajectory_given_twice_is_rejected(tmp_path: Path) -> None:
+    text, link, copy = (tmp_path / name for name in ("a.csv", "link.csv", "copy.csv"))
+    text.write_text("A,B\n1,2\nnan,3\n5,6\n")
+    link.symlink_to(text)
+    copy.write_text("# the same frames\nA B\n1.0 2.0\nnan 3.0\n5.0 6.0\n")
+    for other in (text, tmp_path / "." / "a.csv", link, copy):
+        with pytest.raises(ValueError, match=r"a\.csv and .* hold the same energies"):
+            read_gaps([text, other], 5.0)
+    # One site alone may repeat its energies.
+    copy.write_text("A,B\n1,2\nnan,3\n5,7\n")
+    assert len(read_gaps([text, copy], 5.0)["A"].replicas) == 2
 
 
 def test_a_headerless_file_keeps_the_first_numeric_row(tmp_path: Path) -> None:

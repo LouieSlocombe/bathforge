@@ -1,6 +1,7 @@
 """Energy-gap time series and how to read them from files."""
 
 import dataclasses
+import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -147,7 +148,8 @@ def read_gaps(
     amount is an error, because it cannot be an energy.
 
     Args:
-        paths: Files with the same sites.
+        paths: Files with the same sites. Each trajectory must be listed only once,
+            because repeated data would make every standard error too small.
         timestep: Time between frames in fs. HDF5 files do not need it, but are
             checked against it if it is given.
         unit: Energy unit used in the tables.
@@ -177,10 +179,20 @@ def read_gaps(
         trajectories.append((str(path), names, data))
     trajectories += [_stored_gaps(data, timestep) for data in stored]
     first, names, _ = trajectories[0]
-    for label, other, _ in trajectories:
+    known: dict[bytes, str] = {}
+    for label, other, data in trajectories:
         if other != names:
             msg = f"{label} has sites {other}, but {first} has {names}"
             raise ValueError(msg)
+        # Comparing the energies also finds links to a file and copies of it.
+        checksum = hashlib.sha256(data.tobytes()).digest()
+        if checksum in known:
+            msg = (
+                f"{known[checksum]} and {label} hold the same energies; each "
+                "trajectory can be listed only once"
+            )
+            raise ValueError(msg)
+        known[checksum] = label
     labels = tuple(label for label, _, _ in trajectories)
     return {
         name: GapSeries(

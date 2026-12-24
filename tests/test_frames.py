@@ -122,6 +122,16 @@ def test_the_analysis_needs_no_unit_or_timestep(tmp_path: Path) -> None:
     assert results["whole"] == results["parts"] == results["text"]
 
 
+def test_a_renamed_copy_of_a_trajectory_is_rejected(tmp_path: Path) -> None:
+    data = make_data()
+    copy = dataclasses.replace(data, trajectory="copy")
+    paths = [tmp_path / "run.h5", tmp_path / "copy.h5"]
+    for values, path in zip((data, copy), paths, strict=True):
+        write_frames(values, path)
+    with pytest.raises(ValueError, match="trajectory copy hold the same energies"):
+        read_gaps(paths)
+
+
 def test_an_interrupted_write_leaves_no_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

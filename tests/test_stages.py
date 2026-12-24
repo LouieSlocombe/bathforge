@@ -164,6 +164,15 @@ def test_mistakes_are_explained(
     assert not (config.parent / "spectra").exists()
 
 
+def test_repeated_snapshots_are_rejected(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = config.read_text()
+    config.write_text(text.replace('["long.csv"]', '["long.csv", "./long.csv"]'))
+    assert main(["analyse", str(config), "--overwrite"]) == 1
+    assert "long.csv hold the same energies" in capsys.readouterr().err
+
+
 def test_a_step_too_long_for_a_line_names_the_site(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
