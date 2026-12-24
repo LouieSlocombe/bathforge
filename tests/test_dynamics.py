@@ -17,7 +17,12 @@ from openmm import app, unit
 from bathforge import dynamics
 from bathforge.__main__ import main
 from bathforge.config import DynamicsConfig, load_dynamics_config
-from bathforge.dynamics import restrained_atoms, run_dynamics, start_frames
+from bathforge.dynamics import (
+    read_trajectory,
+    restrained_atoms,
+    run_dynamics,
+    start_frames,
+)
 
 SOLUTE = """<ForceField>
  <AtomTypes><Type name="c" class="c" element="C" mass="12.0"/>
@@ -214,6 +219,27 @@ def test_an_interrupted_run_gives_the_same_result(
     assert [p.name for p in parts.output.glob("checkpoint*")] == [
         "checkpoint-00003.chk"
     ]
+
+
+def test_a_finished_trajectory_can_be_read(whole: Path, tmp_path: Path) -> None:
+    times, positions = read_trajectory(whole)
+    assert times.tolist() == [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    contents = [read_dcd(path) for path in sorted(whole.glob("frames-*.dcd"))]
+    expected = 10.0 * np.concatenate([places for _, places in contents])
+    assert positions == pytest.approx(expected)
+    _, chosen = read_trajectory(whole, [5, 0])
+    assert (chosen == positions[:, [5, 0]]).all()
+
+    copy = Path(shutil.copytree(whole, tmp_path / "dynamics"))
+    with (copy / "frames-00002.dcd").open("r+b") as file:
+        file.truncate(500)
+    with pytest.raises(ValueError, match=r"frames-00002\.dcd is 500 bytes"):
+        read_trajectory(copy)
+    (copy / "config.toml").unlink()
+    with pytest.raises(FileNotFoundError, match=r"incomplete results, missing config"):
+        read_trajectory(copy)
+    with pytest.raises(FileNotFoundError, match="no results of the dynamics stage"):
+        read_trajectory(tmp_path)
 
 
 def test_every_frame_has_the_box_that_the_header_announces(resized: Path) -> None:
@@ -531,6 +557,8 @@ def test_a_system_without_a_box_needs_no_pressure(
     files = run_dynamics(replace(config, pressure=0.0))
     contents = [read_dcd(path) for path in files]
     assert [boxes.size for boxes, _ in contents] == [0, 0, 0]
+    _, positions = read_trajectory(config.output)
+    assert positions == pytest.approx(10.0 * np.concatenate([p for _, p in contents]))
     moved = contents[0][1][0] - coordinates(prepared / "system.cif")
     assert np.linalg.norm(moved[:2], axis=1).max() < 0.05
     start = app.PDBxFile(str(config.output / "start-1.cif"))

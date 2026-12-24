@@ -11,24 +11,30 @@ its result. The error then says which frame the run was working on.
 
 import csv
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from copy import copy
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import openmm
 from openmm import app, unit
 
 from ._files import atomic_output, json_text, read_json, write_text
 from .config import DynamicsConfig, dump_config
 from .provenance import provenance
-from .results import RUN, Output
+from .results import RUN, Output, finished_files
+
+if TYPE_CHECKING:
+    from .series import FloatArray
 
 _CHECKPOINT = "checkpoint-{:05d}.chk"
 _RESTRAINT = "restraint"
 _WATER = frozenset({"HOH", "WAT", "TIP3", "SOL", "H2O"})
 _COLUMNS = ("time_fs", "potential_kJ_mol", "temperature_K", "volume_nm3")
+_DCD_HEADER = 276
+"""Size in bytes of the header that OpenMM writes in front of the frames."""
 
 
 def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Path]:
@@ -91,6 +97,31 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
         config.output / f"frames-{chunk:05d}.dcd"
         for chunk in range(1, config.chunks + 1)
     ]
+
+
+def read_trajectory(
+    directory: str | Path, atoms: Sequence[int] | None = None
+) -> tuple[FloatArray, FloatArray]:
+    """Read the frames of a finished run, for calculations along the trajectory.
+
+    Molecules are whole, because a run does not wrap them into the periodic box.
+
+    Args:
+        directory: Output directory of the run.
+        atoms: Indices of the atoms to read, counted from 0. By default all of them,
+            which can need a lot of memory.
+
+    Returns:
+        The time of each frame in fs, and the positions in angstrom by frame, atom and
+        direction.
+    """
+    directory = Path(directory)
+    names = finished_files(directory, "dynamics")
+    _check_files(directory, read_json(directory / RUN).get("chunks", []))
+    logs = [directory / name for name in names if name.startswith("log-")]
+    times = [np.loadtxt(p, delimiter=",", skiprows=1, ndmin=2)[:, 0] for p in logs]
+    frames = [directory / name for name in names if name.startswith("frames-")]
+    return np.concatenate(times), np.concatenate([_read_dcd(p, atoms) for p in frames])
 
 
 def restrained_atoms(topology: app.Topology) -> list[int]:
@@ -425,3 +456,20 @@ def _load_checkpoint(simulation: app.Simulation, path: Path) -> None:
             "version, platform and type of hardware"
         )
         raise ValueError(msg) from error
+
+
+def _read_dcd(path: Path, atoms: Sequence[int] | None) -> FloatArray:
+    """Return the positions in a trajectory that OpenMM wrote, in angstrom."""
+    header = np.fromfile(path, "<i4", _DCD_HEADER // 4)
+    frames, has_box, count = header[2], header[12], header[67]
+    # Every record starts and ends with its size.
+    box = [("", "<i4"), ("box", "<f8", 6), ("", "<i4")] if has_box else []
+    axes = [
+        field
+        for axis in "xyz"
+        for field in (("", "<i4"), (axis, "<f4", count), ("", "<i4"))
+    ]
+    layout = np.dtype([*box, *axes])
+    data = np.memmap(path, layout, "r", _DCD_HEADER, (frames,))
+    chosen = slice(None) if atoms is None else list(atoms)
+    return np.stack([data[axis][:, chosen] for axis in "xyz"], axis=2, dtype=np.float64)

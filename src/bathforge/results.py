@@ -135,21 +135,32 @@ class Output:
                 (pending / name).replace(directory / name)
 
 
-def analysis_sites(directory: Path) -> list[str]:
-    """Read site names in order from a completed analysis, before opening any bath."""
+def finished_files(directory: Path, stage: str) -> list[str]:
+    """Return the names of the files of a finished run, in the order of the manifest.
+
+    Raises:
+        FileNotFoundError: If the directory has no results, or an unfinished run.
+        ValueError: If the results are those of another stage.
+    """
     manifest = directory / MANIFEST
     record = directory / _RECORD
     if not manifest.is_file():
-        msg = f"{directory} has no results of the analysis stage"
+        msg = f"{directory} has no results of the {stage} stage"
         raise FileNotFoundError(msg)
     if not record.is_file():
         msg = f"{directory} has incomplete results, missing {_RECORD}"
         raise FileNotFoundError(msg)
     # Check the stage without requiring an older run to use today's settings.
-    if not isinstance(read_toml(record).get("analysis"), dict):
-        msg = f"{directory} does not hold results of the analysis stage"
+    if not isinstance(read_toml(record).get(stage), dict):
+        msg = f"{directory} does not hold results of the {stage} stage"
         raise ValueError(msg)
-    names = manifest.read_text(encoding="utf-8").splitlines()
+    return manifest.read_text(encoding="utf-8").splitlines()
+
+
+def analysis_sites(directory: Path) -> list[str]:
+    """Read site names in order from a completed analysis, before opening any bath."""
+    names = finished_files(directory, "analysis")
+    manifest = directory / MANIFEST
     sites = [name.removesuffix(".csv") for name in names if name.endswith(".csv")]
     if not sites or len(sites) != len(set(sites)):
         msg = f"{manifest} must list at least one site and each site only once"
