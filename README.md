@@ -139,7 +139,8 @@ If the HDF5 files also hold couplings and transition dipoles, `hamiltonian.json`
 the Hamiltonian of the sites. It holds the mean gaps, couplings and dipoles with their
 standard errors. Set `couplings` to other HDF5 files if these come from other
 trajectories than the energies. `bathforge.couplings` computes both from the positions
-of the pigments and their transition charges, which `bathforge.pigments` can fit.
+of the pigments and their transition charges. `bathforge.pigments` holds these charges
+for bacteriochlorophyll a, and can fit them for other pigments.
 
 Motion slower than the trajectories is not in J(ω), and acts as static disorder. To
 estimate it, set `snapshots` to files with widely spaced frames of a long trajectory,
@@ -239,7 +240,7 @@ for site, bath in baths.items():
 | `bathforge.models` | Fit analytic terms and compute discrete modes |
 | `bathforge.hamiltonian` | Site energies, couplings and transition dipoles of coupled sites |
 | `bathforge.couplings` | Couplings and dipoles along a trajectory, from transition charges |
-| `bathforge.pigments` | Fit transition charges to excited states from PySCF |
+| `bathforge.pigments` | Transition charges of pigments, and fits to excited states from PySCF |
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
 | `bathforge.dynamics` | Classical dynamics with OpenMM |
 | `bathforge.dftb` | DFTB+ forces on atoms and on the point charges around them |

@@ -3,9 +3,11 @@
 import math
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+from openmm import app, unit
 from pyscf import gto, scf, tdscf
 from pyscf.scf import jk
 from scipy.spatial.transform import Rotation
@@ -17,7 +19,7 @@ from bathforge.couplings import (
     pigment_couplings,
     pigment_dipoles,
 )
-from bathforge.pigments import fit_transition_charges
+from bathforge.pigments import BACTERIOCHLOROPHYLL_A, fit_transition_charges
 from bathforge.series import FloatArray
 
 DEBYE = 1e-18
@@ -27,6 +29,20 @@ CHARGE = 4.80320471e-10
 ERG = 1.0 / (6.62607015e-27 * 2.99792458e10)
 """One erg in cm^-1."""
 VACUUM = Screening(1.0)
+FMO = """
+-10.78   0.47  -0.57   0.60  -1.67  -0.68  -0.01
+  3.19   0.75   0.16   0.97   0.54   0.07
+ -7.36  -0.02  -0.85   0.16   0.22
+ -7.44  -1.70  -6.28  -0.16
+  7.87   0.20   0.52
+  3.64  -0.48
+ -0.75
+"""
+"""Couplings in meV of pigments 1 to 8 in the crystal structure 3ENI of the FMO complex.
+
+They are the upper triangle of Table 3 in Olbrich et al., doi:10.1021/jp202619a, who
+scaled their transition charges to 6.3 D and used the same screening as `SOLVENT`.
+"""
 
 
 def pigment(rng: np.random.Generator) -> tuple[TransitionCharges, FloatArray]:
@@ -87,9 +103,9 @@ def test_the_unit_of_the_positions_matters() -> None:
     with pytest.raises(ValueError, match="unknown unit of length 'pm'"):
         pigment_couplings([first, second], positions, "pm", VACUUM)
     # A published study left out the factor from angstrom to bohr.
-    for unit in ("nm", "bohr"):
+    for wrong in ("nm", "bohr"):
         with pytest.raises(ValueError, match="Check the unit"):
-            pigment_couplings([first, second], positions, unit, VACUUM)
+            pigment_couplings([first, second], positions, wrong, VACUUM)
 
 
 def test_unsuitable_molecules_are_rejected() -> None:
@@ -200,6 +216,8 @@ def test_fitted_charges_give_the_coulomb_coupling_of_transition_densities() -> N
     up, down = td.xy[0]
     orbitals, occupied = td._scf.mo_coeff, td._scf.mo_occ > 0  # noqa: SLF001
     density = 2.0 * orbitals[:, occupied] @ (up + down) @ orbitals[:, ~occupied].T
+    unnamed = fit_transition_charges(td, 0, ("C1", "C2", "", "", "", ""))
+    assert unnamed.atoms == names[:2]
     for shift in ([12.0, 0.0, 0.0], [0.0, 0.0, 15.0], [9.0, 0.0, 10.0]):
         other = ethylene(shift)
         potential = jk.get_jk((mol, mol, other, other), density, "ijkl,ji->kl")
@@ -214,3 +232,22 @@ def test_fitted_charges_give_the_coulomb_coupling_of_transition_densities() -> N
         fit_transition_charges(td, 1, names)
     with pytest.raises(ValueError, match="state 2, because it points out of the plane"):
         fit_transition_charges(td, 2, names)
+    with pytest.raises(ValueError, match="cannot give the transition dipole"):
+        fit_transition_charges(td, 0, ("C1", "", "H1", "H2", "H3", "H4"))
+
+
+def test_couplings_in_the_fmo_complex_match_a_published_set() -> None:
+    structure = app.PDBFile(str(Path(__file__).with_name("fmo_3eni.pdb")))
+    places = structure.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
+    charges = BACTERIOCHLOROPHYLL_A.with_dipole(6.3)
+    positions = []
+    for residue in structure.topology.residues():
+        atoms = {atom.name: atom.index for atom in residue.atoms()}
+        positions.append(places[np.newaxis, [atoms[name] for name in charges.atoms]])
+    [couplings] = pigment_couplings([charges] * 8, positions, "angstrom", SOLVENT)
+    difference = couplings[np.triu_indices(8, 1)] - 8.065544 * np.array(
+        FMO.split(), dtype=float
+    )
+    # The published charges come from another calculation, so 10 cm^-1 is the tolerance.
+    assert np.abs(difference).max() < 10.0
+    assert np.sqrt(np.mean(difference**2)) < 3.0
