@@ -126,7 +126,10 @@ that part is more than 10% of λ.
 The columns of a file must come from the same trajectory. With two or more sites,
 `correlations.json` holds the correlation coefficients between their fluctuations. A
 warning is given when a correlation is too large to be chance, because spectra and HEOM
-calculations with a separate bath for each site would ignore it.
+calculations with a separate bath for each site would ignore it. In tests on two sites,
+coefficients up to 0.1 hardly changed the results. The documentation of
+`bathforge.correlations` describes what larger ones change, and which trajectories can
+show them.
 
 If the HDF5 files also hold couplings and transition dipoles, `hamiltonian.json` gets
 the Hamiltonian of the sites. It holds the mean gaps, couplings and dipoles with their
