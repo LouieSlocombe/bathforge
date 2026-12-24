@@ -42,8 +42,11 @@ def test_the_first_frames_of_the_example_match_the_supplied_ones(
     assert found.times.tolist() == [20.0, 40.0, 60.0, 80.0, 100.0]
     tolerances = {"energies": 0.5, "dipoles": 1e-3, "couplings": 0.05}
     for name, tolerance in tolerances.items():
-        first = expected.quantities[name][:5]
-        assert found.quantities[name] == pytest.approx(first, abs=tolerance)
+        values, first = found.quantities[name], expected.quantities[name][:5]
+        if name == "dipoles" and values[0, 0, 0] @ first[0, 0, 0] < 0.0:
+            # All dipoles share one sign, which depends on the computer.
+            values = -values
+        assert values == pytest.approx(first, abs=tolerance)
     assert run("check.py") == 0
 
 
