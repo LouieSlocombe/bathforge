@@ -1,5 +1,6 @@
 """Tests for the download of parameter files for DFTB3."""
 
+import gzip
 import io
 import json
 import shutil
@@ -35,6 +36,12 @@ def write_archive(path: Path, files: Mapping[str, bytes]) -> None:
             member = tarfile.TarInfo(f"set-c5e165c/{name}")
             member.size = len(content)
             archive.addfile(member, io.BytesIO(content))
+
+
+def cut_short(path: Path) -> bytes:
+    """Return the start of an archive, up to a point inside its second header."""
+    # Without compression, the cut does not depend on the version of zlib.
+    return gzip.decompress(path.read_bytes())[:1300]
 
 
 @pytest.fixture
@@ -83,7 +90,7 @@ def test_the_copy_in_the_conda_environment_is_the_real_set(
     ("damage", "message"),
     [
         (Path.unlink, "cannot download"),
-        (lambda path: path.write_bytes(path.read_bytes()[:-20]), "cannot download"),
+        (lambda path: path.write_bytes(cut_short(path)), "cannot download"),
         (lambda path: path.write_text("<html>Sorry</html>"), "cannot download"),
         (lambda path: write_archive(path, {}), "files for 3ob-freq have changed"),
         (lambda path: write_archive(path, BETTER), "files for 3ob-freq have changed"),
