@@ -102,8 +102,9 @@ planned stages for excitation energies and couplings will use it too.
 Write `nan` for a frame whose energy is missing, and do not delete the row, which
 would shift every later frame in time. Up to 5% of the frames of a site may be missing
 (`max_missing`). If calculations fail more often for distorted geometries, the
-result is biased. List each trajectory only once, because repeated data would make the
-errors too small.
+result is biased. `bathforge.workers.compute_frames` writes such files: it marks the
+calculations that failed, saves the reasons and can repeat them later. List each
+trajectory only once, because repeated data would make the errors too small.
 
 For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
 it holds the reorganisation energy, fit, modes, software versions, git commit of
@@ -183,11 +184,11 @@ checkpoint_every = 1e6
 starts = 16                 # starting structures for QM/MM, spread over the run
 ```
 
-After an interruption, rerun the same command with the same inputs, settings,
-OpenMM version and hardware type to continue from the last checkpoint. Leave the
-finished files in place, because the run stops if one is missing or cut short. Using
-`--overwrite` discards the checkpoints and starts over. Frames are saved without
-wrapping molecules into the periodic box.
+After an interruption or a failed force calculation, rerun the same command with the
+same inputs, settings, OpenMM version and hardware type to continue from the last
+checkpoint. Leave the finished files in place, because the run stops if one is missing
+or cut short. Using `--overwrite` discards the checkpoints and starts over. Frames are
+saved without wrapping molecules into the periodic box.
 
 OpenMM checkpoints leave out the random numbers of the barostat. At constant pressure,
 the frames after an interruption therefore differ from those of a run without one, but
@@ -221,6 +222,7 @@ for site, bath in baths.items():
 | `bathforge.spectra` | Absorption and fluorescence of single and coupled sites |
 | `bathforge.dynamics` | Classical dynamics with OpenMM |
 | `bathforge.dftb` | DFTB+ forces on atoms and on the point charges around them |
+| `bathforge.workers` | Run engines that may crash, and compute all frames in jobs that can resume |
 | `bathforge.export` | Read and write results, and convert fits and coupled sites to QuTiP |
 
 J(ω) is defined so that the reorganisation energy is λ = ∫ J(ω)/ω dω. Many

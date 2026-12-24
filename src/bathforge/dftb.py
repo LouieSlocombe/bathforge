@@ -9,14 +9,17 @@ to the q_A, so the derivative of that sum with q_A held fixed is exact.
 
 import ctypes
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import ClassVar, Self
 
 import numpy as np
 
 from .series import FloatArray
+from .workers import Worker
 
 _DOUBLES = ctypes.POINTER(ctypes.c_double)
 
@@ -43,10 +46,10 @@ class DftbPlus:
     """A DFTB+ calculation that is repeated for new positions.
 
     DFTB+ stops the whole Python process if it finds a mistake in the input or if its
-    charges do not converge. Its output then explains why.
+    charges do not converge. It then prints the reason. The package from conda-forge
+    also allows only one calculation at a time in each process, so close one before
+    opening the next. `isolated_dftb` avoids both limits.
 
-    The DFTB+ package from conda-forge allows one calculation at a time in each process,
-    so close one before opening the next. Several molecules need several processes.
     A context manager closes the calculation even on a Python exception::
 
         with DftbPlus(input_file, output) as engine:
@@ -135,6 +138,28 @@ class DftbPlus:
             if self._handle[0] is not None:
                 self._library.dftbp_final(self._handle)
             DftbPlus._active = None
+
+
+def isolated_dftb(
+    input_file: str | Path, directory: str | Path
+) -> Worker[[FloatArray, FloatArray, FloatArray], Embedded]:
+    """Return a function like `DftbPlus.compute` that runs in a process of its own.
+
+    Python goes on when DFTB+ fails, and several of them can work at the same time.
+
+    Args:
+        input_file: Input for DFTB+; see `DftbPlus`.
+        directory: Directory for the process, different for each molecule. DFTB+
+            writes its files there, and prints to ``engine.log``.
+    """
+    return Worker(partial(_create, Path(input_file).absolute()), directory)
+
+
+def _create(
+    input_file: Path,
+) -> Callable[[FloatArray, FloatArray, FloatArray], Embedded]:
+    """Open a calculation in the current directory."""
+    return DftbPlus(input_file, "output.txt").compute
 
 
 def _pull(

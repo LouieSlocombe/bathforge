@@ -1,6 +1,7 @@
 """Tests for classical dynamics with OpenMM, on a small box of water."""
 
 import csv
+import importlib
 import io
 import json
 import shutil
@@ -30,6 +31,40 @@ SOLUTE = """<ForceField>
   <Atom type="c" charge="0" sigma="0.34" epsilon="0.4"/>
   <Atom type="h" charge="0" sigma="0.25" epsilon="0.1"/></NonbondedForce>
 </ForceField>"""
+
+FORCE = '''
+"""A force from an engine that a file can end while it works."""
+
+import os
+from pathlib import Path
+
+import numpy as np
+from openmm import unit
+
+from bathforge.workers import Worker
+
+HERE = Path(__file__).parent
+
+
+def start():
+    return calculate
+
+
+def calculate(time, atoms):
+    limit = HERE / "limit"
+    if limit.exists() and time > float(limit.read_text()):
+        print("charges did not converge")
+        os._exit(3)
+    return 0.0, np.zeros((atoms, 3))
+
+
+engine = Worker(start, HERE / "engine")
+
+
+def force(state):
+    time = state.getTime().value_in_unit(unit.femtosecond)
+    return engine(time, len(state.getPositions()))
+'''
 
 
 @pytest.fixture(scope="module")
@@ -281,6 +316,44 @@ def test_a_file_lost_during_a_run_leaves_it_incomplete(
     assert (config.output / "config.toml").exists()
 
 
+def test_a_failed_force_stops_the_run_at_its_last_checkpoint(
+    prepared: Path,
+    whole: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "fake_force.py").write_text(FORCE)
+    monkeypatch.syspath_prepend(tmp_path)
+    fake = importlib.import_module("fake_force")
+    system = openmm.XmlSerializer.deserialize((prepared / "system.xml").read_text())
+    system.addForce(openmm.PythonForce(fake.force))
+    (tmp_path / "system.xml").write_text(openmm.XmlSerializer.serialize(system))
+    path = write_config(prepared, tmp_path)
+    path.write_text(path.read_text().replace(f"{prepared}/system.xml", "system.xml"))
+    output, limit = tmp_path / "dynamics", tmp_path / "limit"
+
+    def fails(time: float) -> str:
+        """Run until the engine ends its process after this many fs."""
+        limit.write_text(str(time))
+        assert main(["dynamics", str(path)]) == 1
+        assert not (output / "config.toml").exists()
+        error = capsys.readouterr().err
+        assert f"{tmp_path / 'engine' / 'engine.log'} says" in error
+        return error
+
+    with fake.engine:
+        assert "failed in the minimisation: the engine ended with" in fails(-1.0)
+        assert "failed in equilibration stage 2" in fails(11.0)
+        # The equilibration takes 20 fs, and each frame 10 fs. Frame 5 is saved here.
+        assert "failed before frame 6: the engine ended with exit code 3" in fails(71.0)
+        assert [p.name for p in output.glob("*.chk")] == ["checkpoint-00002.chk"]
+        limit.unlink()
+        assert main(["dynamics", str(path)]) == 0
+    assert frames(output) == frames(whole)
+    assert log(output) == log(whole)
+
+
 def test_restraints_hold_the_solute_during_equilibration(
     prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -527,7 +600,7 @@ def test_a_failure_of_openmm_is_explained(
 
     monkeypatch.setattr(app.Simulation, "step", explode)
     assert main(["dynamics", str(write_config(prepared, tmp_path))]) == 1
-    assert "failed: Particle coordinate is NaN" in capsys.readouterr().err
+    assert "stage 1: Particle coordinate is NaN" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

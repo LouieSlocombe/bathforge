@@ -4,10 +4,15 @@ The production run is split into chunks that end with a checkpoint. Each chunk h
 own files, and its checkpoint replaces the last one only when those files are complete.
 After an interruption, the unfinished chunk is repeated from the last checkpoint, so no
 frame is lost or saved twice. The files of the finished chunks must still be there.
+
+A failed force calculation is such an interruption as well, because the next step needs
+its result. The error then says which frame the run was working on.
 """
 
 import csv
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -234,9 +239,10 @@ def _equilibrate(
     """Minimise the energy, then release the restraints in stages."""
     context = simulation.context
     context.setParameter(_RESTRAINT, max(config.restraints, default=0.0))
-    # OpenMM can minimise and run on without an error when the energy is not finite.
-    _measure(context.getState(energy=True), 0.0, freedom)
-    simulation.minimizeEnergy()
+    with _explained(config, "in the minimisation"):
+        # OpenMM can minimise and run on without an error if the energy is not finite.
+        _measure(context.getState(energy=True), 0.0, freedom)
+        simulation.minimizeEnergy()
     context.setVelocitiesToTemperature(config.temperature, config.seed)
     path = config.output / "equilibration.csv"
     with path.open("w", encoding="utf-8", newline="") as file:
@@ -244,9 +250,10 @@ def _equilibrate(
         table.writerow(["restraint_kJ_mol_nm2", *_COLUMNS])
         for stage, strength in enumerate(config.restraints, 1):
             context.setParameter(_RESTRAINT, strength)
-            _step(simulation, config.steps_per_stage)
+            with _explained(config, f"in equilibration stage {stage}"):
+                simulation.step(config.steps_per_stage)
+                state = context.getState(energy=True)
             time = stage * config.stage_time
-            state = context.getState(energy=True)
             table.writerow([strength, *_measure(state, time, freedom)])
 
 
@@ -269,11 +276,12 @@ def _run_chunk(
         table = csv.writer(text, lineterminator="\n")
         table.writerow(_COLUMNS)
         for frame in range(before + 1, before + config.frames_per_chunk + 1):
-            _step(simulation, config.steps_per_frame)
-            # Wrapping would put molecules, such as counterions, in another image.
-            state = simulation.context.getState(
-                positions=True, energy=True, enforcePeriodicBox=False
-            )
+            with _explained(config, f"before frame {frame}"):
+                simulation.step(config.steps_per_frame)
+                # Wrapping would put molecules, such as counterions, in another image.
+                state = simulation.context.getState(
+                    positions=True, energy=True, enforcePeriodicBox=False
+                )
             positions, box = state.getPositions(), state.getPeriodicBoxVectors()
             trajectory.writeModel(positions, periodicBoxVectors=box)
             table.writerow(_measure(state, frame * config.save_every, freedom))
@@ -287,12 +295,17 @@ def _run_chunk(
                     app.PDBxFile.writeFile(topology, positions, file, keepIds=True)
 
 
-def _step(simulation: app.Simulation, steps: int) -> None:
-    """Integrate the equations of motion, and explain a failure."""
+@contextmanager
+def _explained(config: DynamicsConfig, moment: str) -> Iterator[None]:
+    """Say which run failed and when, if OpenMM or a force raises an error.
+
+    OpenMM passes on the message of an exception from a force in Python, such as a
+    `bathforge.workers.EngineError`.
+    """
     try:
-        simulation.step(steps)
+        yield
     except openmm.OpenMMException as error:
-        msg = f"the simulation failed: {error}"
+        msg = f"the run in {config.output} failed {moment}: {error}"
         raise ValueError(msg) from error
 
 
