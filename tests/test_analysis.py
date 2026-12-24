@@ -1,6 +1,8 @@
 """Tests for error estimates and convergence checks."""
 
 import math
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,9 +20,9 @@ from bathforge.analysis import (
     fit_errors,
     mean_error,
 )
-from bathforge.models import FitWarning, fit, fit_quietly
+from bathforge.models import Fit, FitWarning, fit, fit_quietly
 from bathforge.series import FloatArray, GapSeries
-from bathforge.spectral import autocorrelation, lagged_products
+from bathforge.spectral import Correlation, autocorrelation, lagged_products
 from bathforge.units import BOLTZMANN, HBAR
 
 THERMAL = BOLTZMANN * 300.0
@@ -148,6 +150,51 @@ def test_comparing_fits_finds_the_number_of_terms() -> None:
     gap[-1000:] = 0.0
     with pytest.raises(ValueError, match="compare fits"):
         compare_fits(GapSeries((gap,), TIMESTEP), settings, [(1, 0)])
+
+
+def pooled(trajectories: Sequence[Sequence[FloatArray]], lags: int) -> FloatArray:
+    """Return C(t) from pairs within segments, about the mean of each trajectory."""
+    products, pairs = np.zeros(lags + 1), np.zeros(lags + 1)
+    for segments in trajectories:
+        mean = np.nanmean(np.concatenate(segments))
+        for x in segments:
+            for lag in range(lags + 1):
+                terms = (x[: x.size - lag] - mean) * (x[lag:] - mean)
+                products[lag] += np.nansum(terms)
+                pairs[lag] += np.count_nonzero(~np.isnan(terms))
+    return products / pairs
+
+
+@pytest.mark.parametrize("missing", [0, 30])
+def test_data_left_out_do_not_reach_the_fit(
+    monkeypatch: pytest.MonkeyPatch, missing: int
+) -> None:
+    rng = np.random.default_rng(42)
+    a, b = rng.normal(size=1000), rng.normal(size=600)
+    a[rng.choice(1000, missing, replace=False)] = math.nan
+    settings = Settings(300.0, max_lag=500.0)
+
+    def fitted() -> list[FloatArray]:
+        """Return every C(t) that is fitted: five folds, then all the data."""
+        seen = []
+
+        def capture(correlation: Correlation, *options: Any) -> Fit:
+            seen.append(correlation.values)
+            return fit_quietly(correlation, *options)
+
+        monkeypatch.setattr("bathforge.analysis.fit_quietly", capture)
+        compare_fits(GapSeries((a, b), TIMESTEP), settings, [(1, 0)])
+        return seen
+
+    before = fitted()
+    # The eight blocks have 200 frames each, and the second fold leaves out two.
+    assert before[1] == pytest.approx(pooled([[a[:200], a[600:]], [b]], 100))
+    assert before[5] == pytest.approx(pooled([[a], [b]], 100))
+    # The fourth fold leaves out the end of one trajectory and the start of another.
+    a[800:] += 100.0
+    b[:200] = rng.normal(size=200)
+    changed = [bool((x != y).any()) for x, y in zip(before, fitted(), strict=True)]
+    assert changed == [True, True, True, False, True, True]
 
 
 def test_unconverged_results_give_a_warning() -> None:

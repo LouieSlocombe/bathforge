@@ -295,6 +295,10 @@ def compare_fits(
     Extra terms always lower the error of the fitted data, but not the error of data
     left out. Prefer the fewest terms whose ``held_out`` is close to the smallest.
 
+    Each of five tests leaves out neighbouring blocks of the trajectories. The data are
+    split before their mean is taken and before frames are paired, so nothing about the
+    part left out reaches the fit.
+
     Args:
         series: Energy gaps of one site.
         settings: Temperature and longest lag to use.
@@ -303,17 +307,16 @@ def compare_fits(
     temperature = settings.temperature
     thermal = thermal_energy(temperature)
     full = autocorrelation(series, settings.max_lag)
-    products, pairs = _grouped_blocks(series, settings.max_lag, _FOLDS)
-    training = _leave_one_out(products, pairs, series.timestep)
-    if not pairs.all():
-        msg = "too many frames are missing to compare fits"
-        raise ValueError(msg)
-    held = [Correlation(values, series.timestep) for values in products / pairs]
+    try:
+        folds = _folds(series, lag_count(series, settings.max_lag))
+    except ValueError as error:
+        msg = f"cannot compare fits: {error}"
+        raise ValueError(msg) from error
     candidates = []
     for drude, brownian in counts:
         errors = [
             misfit(fit_quietly(seen, temperature, drude, brownian), unseen, thermal)
-            for seen, unseen in zip(training, held, strict=True)
+            for seen, unseen in folds
         ]
         candidates.append(
             Candidate(
@@ -380,6 +383,55 @@ def _transform(correlation: Correlation, settings: Settings) -> SpectralDensity:
     return spectral_density(damped, settings.temperature, settings.correction)
 
 
+def _folds(series: GapSeries, lags: int) -> list[tuple[Correlation, Correlation]]:
+    """Return C(t) of the data to fit and C(t) of the data left out, for each test.
+
+    A block is at least twice as long as the longest lag, so the frames before and
+    after a part left out never form a pair.
+    """
+    blocks = [
+        (index, start, stop)
+        for index, replica in enumerate(series.replicas)
+        for start, stop in itertools.pairwise(block_edges(replica.size, lags))
+    ]
+    _check_blocks(len(blocks))
+    edges = np.linspace(0, len(blocks), min(_FOLDS, len(blocks)) + 1).astype(int)
+    folds = []
+    for first, last in itertools.pairwise(edges):
+        # Frames left out count as missing, which keeps the others at their times.
+        seen, unseen = [replica.copy() for replica in series.replicas], []
+        parts = itertools.groupby(blocks[first:last], key=lambda block: block[0])
+        for index, group in parts:
+            joined = list(group)
+            left_out = slice(joined[0][1], joined[-1][2])
+            unseen.append(series.replicas[index][left_out])
+            seen[index][left_out] = np.nan
+        folds.append((_correlate(seen, series, lags), _correlate(unseen, series, lags)))
+    return folds
+
+
+def _correlate(
+    parts: Sequence[FloatArray], series: GapSeries, lags: int
+) -> Correlation:
+    """Return C(t) of some parts of a series, each about its own mean."""
+    present = [part for part in parts if np.count_nonzero(~np.isnan(part)) > 1]
+    if not present:
+        msg = "too many frames are missing"
+        raise ValueError(msg)
+    subset = GapSeries(tuple(present), series.timestep)
+    return autocorrelation(subset, lags * series.timestep)
+
+
+def _check_blocks(count: int) -> None:
+    """Reject data with too few independent parts to compare with each other."""
+    if count < _MIN_BLOCKS:
+        msg = (
+            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
+            "Use longer trajectories or a shorter max_lag"
+        )
+        raise ValueError(msg)
+
+
 def _grouped_blocks(
     series: GapSeries, max_lag: float | None, groups: int | None
 ) -> tuple[FloatArray, FloatArray]:
@@ -389,12 +441,7 @@ def _grouped_blocks(
     """
     products, pairs = _blocks(series, lag_count(series, max_lag))
     count = len(products)
-    if count < _MIN_BLOCKS:
-        msg = (
-            f"only {count} blocks fit; error estimates need {_MIN_BLOCKS}. "
-            "Use longer trajectories or a shorter max_lag"
-        )
-        raise ValueError(msg)
+    _check_blocks(count)
     if groups is not None and groups < count:
         starts = np.linspace(0, count, groups + 1).astype(int)[:-1]
         products = np.add.reduceat(products, starts)
