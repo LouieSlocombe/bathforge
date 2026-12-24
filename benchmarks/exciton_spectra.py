@@ -6,7 +6,7 @@ between the two, relative to the peak::
 
     python benchmarks/exciton_spectra.py
 
-It takes about five minutes. The first tables are for pairs of sites whose dipoles are
+It takes about six minutes. The first tables are for pairs of sites whose dipoles are
 at an angle of 0, 90 or 180 degrees. All couplings are positive, so the lowest exciton
 is the darker one at 0 degrees and the brighter one at 180 degrees. The other tables are
 for random complexes of three and four sites. The conclusions are in the documentation
