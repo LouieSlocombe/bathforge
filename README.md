@@ -157,7 +157,11 @@ broadening = 50.0    # cm⁻¹
 The spectra cover πħ/`step` on either side of the mean site energy, or 16,678 cm⁻¹ for
 the default step of 1 fs. A step that is too long for a line is rejected.
 
-Write a coupled system's Hamiltonian from Python with `bathforge.hamiltonian`.
+Write a coupled system's Hamiltonian from Python with `bathforge.hamiltonian`. Build it
+again after repeating the analysis, because it holds a copy of the site energies. A
+warning is given when they differ from the mean gaps of the baths. Set energies that
+should differ with `ExcitonHamiltonian.with_energies`, which saves the reason.
+
 The saved lineshapes leave out the frequency prefactors of absorption and emission.
 
 ### Classical dynamics

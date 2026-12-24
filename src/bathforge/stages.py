@@ -215,7 +215,7 @@ def _coupled(
     grid: TimeGrid,
 ) -> Spectrum:
     """Compute the spectrum of coupled sites, with disorder if there is any."""
-    hamiltonian.check_sites(baths)
+    hamiltonian.check_baths(baths)
     if len(temperatures := {bath.temperature for bath in baths.values()}) > 1:
         msg = f"the baths have different temperatures: {sorted(temperatures)}"
         raise ValueError(msg)

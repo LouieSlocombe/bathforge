@@ -307,7 +307,7 @@ def qutip_system(
     """
     from qutip import Qobj, basis  # noqa: PLC0415
 
-    hamiltonian.check_sites(baths)
+    hamiltonian.check_baths(baths)
     pairs = []
     for index, (name, bath) in enumerate(baths.items()):
         if bath.fit is None:

@@ -91,6 +91,24 @@ def test_coupled_spectra_need_no_copied_numbers(config: Path) -> None:
     assert str(config.parent / "hamiltonian.json") in metadata["inputs"]
 
 
+def test_an_outdated_hamiltonian_is_reported(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_hamiltonian(config)
+    gaps = config.parent / "gaps.csv"
+    values = np.loadtxt(gaps, skiprows=1)
+    values[:, 1] += 2000.0
+    np.savetxt(gaps, values, header="P A", comments="")
+    assert main(["analyse", str(config), "--overwrite"]) == 0
+    capsys.readouterr()
+    assert main(["spectra", str(config)]) == 0
+    assert "warning: coupled: the Hamiltonian has ener" in capsys.readouterr().err
+    _, metadata = read_spectrum(config.parent / "spectra" / "coupled")
+    [warning] = metadata["warnings"]
+    assert "energies for A up to 2000 cm^-1 away" in warning
+    assert "input files have changed" in warning
+
+
 def test_saved_or_given_disorder_is_sampled(config: Path) -> None:
     add_hamiltonian(config, "samples = 50\nseed = 5\nlength = 1000.0\n")
     assert main(["spectra", str(config)]) == 0

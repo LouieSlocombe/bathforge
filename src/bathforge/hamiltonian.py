@@ -5,10 +5,16 @@ a ground-state trajectory. `bathforge.spectra.exciton_spectrum` expects these, a
 does HEOM in QuTiP, where the bath couples to each site without a counter-term. Some
 codes instead expect the energy after the bath has relaxed, which is lower by the
 reorganisation energy. `ExcitonHamiltonian.relaxed` gives those.
+
+The energies are a copy of those in the baths, so build the Hamiltonian again after
+repeating the analysis. A warning is given when the two differ, unless the energies
+were set on purpose with `ExcitonHamiltonian.with_energies`.
 """
 
+import math
+import warnings
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +22,18 @@ import numpy as np
 
 from ._files import json_text, read_json, write_text
 from .export import Bath
+from .provenance import ResultWarning
 from .series import FloatArray
 
 _UNITS = {"energy": "cm^-1", "dipole": "D"}
 _ARRAYS = ("energies", "couplings", "dipoles", "energy_errors", "coupling_errors")
 _DIAGONAL = "vertical excitation energies, with the reorganisation energy included"
+_ROUNDING = 1e-9
+"""Relative difference of two energies that rounding can explain."""
+
+
+class OutdatedWarning(ResultWarning):
+    """A Hamiltonian does not have the site energies of the baths it is used with."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -35,6 +48,8 @@ class ExcitonHamiltonian:
         energy_errors: Standard error of each energy in cm^-1, if known.
         coupling_errors: Standard error of each coupling in cm^-1, if known.
         metadata: Where the numbers came from. It must be possible to store as JSON.
+            ``sites`` holds the inputs behind each energy that comes from a bath, and
+            ``energies_from`` the source of each energy that was set afterwards.
     """
 
     sites: tuple[str, ...]
@@ -81,21 +96,82 @@ class ExcitonHamiltonian:
         Do not use it with `bathforge.spectra` or with HEOM in QuTiP.
 
         Args:
-            baths: Bath of each site.
+            baths: Bath of each site; see `check_baths`.
         """
-        self.check_sites(baths)
+        self.check_baths(baths)
         lams = [bath.density.reorganisation_energy for bath in baths.values()]
         return self.matrix - np.diag(lams)
 
-    def check_sites(self, names: Iterable[str]) -> None:
-        """Raise an error unless ``names`` are the sites in the same order."""
-        others = tuple(names)
+    def with_energies(
+        self, energies: Mapping[str, float], source: str
+    ) -> ExcitonHamiltonian:
+        """Return a copy with other energies, which `check_baths` then accepts.
+
+        The copy has no energy errors, because those of the new energies are unknown.
+
+        Args:
+            energies: Vertical energy in cm^-1 of each site to change.
+            source: Where the new energies come from, which is saved in the metadata.
+        """
+        if unknown := [site for site in energies if site not in self.sites]:
+            msg = f"there is no site called {', '.join(unknown)}"
+            raise ValueError(msg)
+        old = zip(self.sites, self.energies, strict=True)
+        sources = {
+            **self.metadata.get("energies_from", {}),
+            **dict.fromkeys(energies, source),
+        }
+        return replace(
+            self,
+            energies=np.array([energies.get(site, energy) for site, energy in old]),
+            energy_errors=None,
+            metadata={**self.metadata, "energies_from": sources},
+        )
+
+    def check_baths(self, baths: Mapping[str, Bath]) -> None:
+        """Compare the sites with those of the baths they are used with.
+
+        Raises:
+            ValueError: If the names or their order differ.
+
+        Warns:
+            OutdatedWarning: If `build_hamiltonian` took an energy from a bath with
+                another mean gap, for example because the analysis was repeated.
+        """
+        others = tuple(baths)
         if others != self.sites:
             msg = (
                 f"the Hamiltonian has sites {', '.join(self.sites)}, but the other "
                 f"data have {', '.join(others)}; names and order must agree"
             )
             raise ValueError(msg)
+        built = self.metadata.get("sites", {})
+        chosen = self.metadata.get("energies_from", {})
+        gaps = {site: bath.metadata.get("mean_gap") for site, bath in baths.items()}
+        shifts = {
+            site: abs(energy - gap)
+            for site, energy in zip(self.sites, self.energies, strict=True)
+            if site in built and site not in chosen and (gap := gaps[site]) is not None
+            if not math.isclose(energy, gap, rel_tol=_ROUNDING)
+        }
+        if not shifts:
+            return
+        if any(
+            _checksums(built[site]) != _checksums(baths[site].metadata)
+            for site in shifts
+        ):
+            cause = "The input files have changed since the Hamiltonian was built."
+        else:
+            cause = (
+                "The input files are the same, but the settings or energies are not."
+            )
+        msg = (
+            f"the Hamiltonian has energies for {', '.join(shifts)} up to "
+            f"{max(shifts.values()):.4g} cm^-1 away from the mean gaps of the baths. "
+            f"{cause} Build it again with build_hamiltonian, or use with_energies to "
+            "keep other energies"
+        )
+        warnings.warn(msg, OutdatedWarning, stacklevel=3)
 
 
 def build_hamiltonian(
@@ -138,6 +214,11 @@ def build_hamiltonian(
             },
         },
     )
+
+
+def _checksums(record: Mapping[str, Any]) -> list[str]:
+    """Return the checksums of the inputs of one site, wherever the files are."""
+    return sorted((record.get("inputs") or {}).values())
 
 
 def _pair_matrix(
@@ -193,7 +274,7 @@ def read_hamiltonian(path: str | Path) -> ExcitonHamiltonian:
             if text[name] is not None
         }
         return ExcitonHamiltonian(
-            sites=tuple(text["sites"]), metadata=text["metadata"], **arrays
+            sites=tuple(text["sites"]), metadata=dict(text["metadata"]), **arrays
         )
     except (KeyError, TypeError, ValueError) as error:
         msg = f"{path} has missing or invalid data: {error}"

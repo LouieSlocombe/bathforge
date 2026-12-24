@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from qutip.solver.heom import HEOMSolver
 from bathforge.export import Bath, qutip_system, read_bath, write_bath
 from bathforge.hamiltonian import (
     ExcitonHamiltonian,
+    OutdatedWarning,
     build_hamiltonian,
     read_hamiltonian,
     write_hamiltonian,
@@ -88,6 +90,46 @@ def test_relaxed_energies_leave_out_the_reorganisation_energy(
         hamiltonian.relaxed(dict(reversed(baths.items())))
 
 
+@pytest.mark.parametrize(
+    ("inputs", "cause"),
+    [({"b.csv": "1"}, "files have changed"), ({"moved.csv": "0"}, "are the same")],
+)
+def test_energies_that_no_longer_match_give_a_warning(
+    baths: dict[str, Bath], inputs: dict[str, str], cause: str
+) -> None:
+    hamiltonian = build_hamiltonian(baths, {("A", "B"): 20.0}, DIPOLES)
+    changed = {**baths["B"].metadata, "mean_gap": 14500.0, "inputs": inputs}
+    later = {**baths, "B": replace(baths["B"], metadata=changed)}
+    message = f"energies for B up to 2000 .* {cause}.* build_hamiltonian"
+    with pytest.warns(OutdatedWarning, match=message):
+        hamiltonian.relaxed(later)
+    with pytest.warns(OutdatedWarning, match=message):
+        qutip_system(hamiltonian, later)
+    build_hamiltonian(later, {("A", "B"): 20.0}, DIPOLES).relaxed(later)
+    # Energies from elsewhere have nothing to be compared with.
+    replace(hamiltonian, metadata={}).relaxed(later)
+
+
+def test_energies_can_be_set_on_purpose(baths: dict[str, Bath], tmp_path: Path) -> None:
+    hamiltonian = build_hamiltonian(baths, {("A", "B"): 20.0}, DIPOLES)
+    chosen = hamiltonian.with_energies({"B": 13000.0}, "fit to a spectrum")
+    write_hamiltonian(chosen, tmp_path / "chosen.json")
+    saved = read_hamiltonian(tmp_path / "chosen.json")
+    saved.check_baths(baths)
+    assert saved.energies.tolist() == [12500.0, 13000.0]
+    assert saved.energy_errors is None
+    assert saved.metadata["energies_from"] == {"B": "fit to a spectrum"}
+    # The other site still follows its bath.
+    moved = replace(baths["A"], metadata={**baths["A"].metadata, "mean_gap": 12000.0})
+    with pytest.warns(OutdatedWarning, match="energies for A up to 500"):
+        saved.check_baths({**baths, "A": moved})
+    both = saved.with_energies({"A": 12100.0}, "published value")
+    both.check_baths({**baths, "A": moved})
+    assert set(both.metadata["energies_from"]) == {"A", "B"}
+    with pytest.raises(ValueError, match="no site called C"):
+        hamiltonian.with_energies({"C": 1.0}, "guess")
+
+
 def test_heom_needs_fits_in_the_same_order(baths: dict[str, Bath]) -> None:
     hamiltonian = build_hamiltonian(baths, {("A", "B"): 20.0}, DIPOLES)
     with pytest.raises(ValueError, match="names and order"):
@@ -137,6 +179,7 @@ def test_inconsistent_arrays_are_rejected(tmp_path: Path) -> None:
         ({"couplings": [[0.0, 1.0], [1.0]]}, "missing or invalid data"),
         ({"sites": 2}, "missing or invalid data"),
         ({"energies": [math.nan, 1.0]}, "finite energies"),
+        ({"metadata": None}, "missing or invalid data"),
     ],
 )
 def test_damaged_files_are_explained(
