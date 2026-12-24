@@ -145,7 +145,8 @@ class FrameData:
 
     def without_start(self, time: float) -> FrameData:
         """Return the trajectory without its first ``time`` fs."""
-        first = math.ceil(time / self.timestep) if time else 0
+        # Keeping every frame must also work for a single one, which has no spacing.
+        first = frames_before(time, self.timestep) if time else 0
         if first >= self.times.size:
             msg = f"trajectory {self.trajectory} has no frames after {time:g} fs"
             raise ValueError(msg)
@@ -170,6 +171,17 @@ def frame_spacing(times: FloatArray) -> tuple[float, int | None]:
     step = float(np.median(steps))
     uneven = (steps <= 0.0) | (np.abs(steps - step) > EVEN * step)
     return step, int(uneven.argmax()) if uneven.any() else None
+
+
+def frames_before(time: float, timestep: float) -> int:
+    """Return the number of frames in the first ``time`` fs of a trajectory.
+
+    A frame at ``time`` itself does not count, even if rounding puts it a bit earlier.
+    """
+    if not (math.isfinite(time) and time >= 0.0):
+        msg = f"the time to discard must be zero or more, got {time}"
+        raise ValueError(msg)
+    return math.ceil(time / timestep - EVEN)
 
 
 def write_frames(data: FrameData, path: str | Path) -> None:

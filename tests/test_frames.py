@@ -13,7 +13,7 @@ import pytest
 
 from bathforge.__main__ import main
 from bathforge.frames import FrameData, read_frames, write_frames
-from bathforge.series import FloatArray, read_gaps
+from bathforge.series import FloatArray, GapSeries, read_gaps
 
 FRAMES = 1200
 
@@ -120,6 +120,22 @@ def test_the_analysis_needs_no_unit_or_timestep(tmp_path: Path) -> None:
         record = str(tmp_path / name / "config.toml")
         assert main(["analyse", "--overwrite", record]) == 0
     assert results["whole"] == results["parts"] == results["text"]
+
+
+@pytest.mark.parametrize("step", [0.1, 0.3, 0.7, 2.0])
+def test_the_same_frames_are_left_out_of_energies_and_couplings(step: float) -> None:
+    gaps = np.arange(100.0)
+    series = GapSeries((gaps,), step)
+    # Long runs have times with large rounding errors.
+    data = FrameData("run", ("A",), 1e9 + step * gaps, gaps.reshape(100, 1, 1))
+    for count in range(98):
+        for time in (count * step, float(f"{count * step:.6g}")):
+            assert series.without_start(time).shortest == 100 - count
+            assert data.without_start(time).times.size == 100 - count
+    assert data.without_start(1.5 * step).times.size == 98
+    for time in (-step, 100 * step):
+        with pytest.raises(ValueError, match=r"to discard|no frames after"):
+            data.without_start(time)
 
 
 def test_a_renamed_copy_of_a_trajectory_is_rejected(tmp_path: Path) -> None:

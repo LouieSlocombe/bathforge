@@ -13,7 +13,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .fluctuations import Fluctuation, fill_missing
-from .frames import EVEN, FrameData, frame_spacing, is_frame_file, read_frames
+from .frames import (
+    EVEN,
+    FrameData,
+    frame_spacing,
+    frames_before,
+    is_frame_file,
+    read_frames,
+)
 from .units import energy_factor, time_factor
 
 FloatArray = NDArray[np.floating]
@@ -115,10 +122,7 @@ class GapSeries:
 
     def without_start(self, time: float) -> GapSeries:
         """Return every trajectory without its first ``time`` fs."""
-        if not (math.isfinite(time) and time >= 0.0):
-            msg = f"the time to discard must be zero or more, got {time}"
-            raise ValueError(msg)
-        frames = math.ceil(time / self.timestep)
+        frames = frames_before(time, self.timestep)
         if frames > self.shortest - _MIN_FRAMES:
             longest = (self.shortest - _MIN_FRAMES) * self.timestep
             msg = f"at most {longest:g} fs of the shortest trajectory can be discarded"

@@ -1,6 +1,5 @@
 """The stages of a bathforge run, as called by the command line."""
 
-import math
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -14,7 +13,7 @@ from .config import AnalysisConfig, SpectraConfig
 from .correlations import SiteCorrelations, correlate_sites
 from .disorder import slow_disorder
 from .export import Bath, read_bath, write_bath, write_spectrum
-from .frames import FrameData, is_frame_file, read_frames
+from .frames import FrameData, frames_before, is_frame_file, read_frames
 from .hamiltonian import (
     ExcitonHamiltonian,
     hamiltonian_from_frames,
@@ -347,7 +346,7 @@ def _analyse_site(
                 "window": config.window,
                 "max_lag": lag_count(series, config.max_lag) * series.timestep,
                 "timestep": series.timestep,
-                "discard": math.ceil(config.discard / series.timestep)
+                "discard": frames_before(config.discard, series.timestep)
                 * series.timestep,
             },
             "frames": series.frames,
