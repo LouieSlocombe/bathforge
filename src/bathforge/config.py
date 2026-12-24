@@ -297,7 +297,7 @@ def _check_finite(config: StageConfig) -> None:
             raise ValueError(msg)
 
 
-def _table_name(kind: type) -> str:
+def table_name(kind: type) -> str:
     """Return the TOML table for a configuration class."""
     return next(name for name, cls in _TABLES.items() if issubclass(kind, cls))
 
@@ -325,7 +325,7 @@ def load_dynamics_config(path: str | Path) -> DynamicsConfig:
 
 def dump_config(config: StageConfig) -> str:
     """Return a TOML file that reproduces ``config``, with absolute paths."""
-    lines = [f"[{_table_name(type(config))}]"]
+    lines = [f"[{table_name(type(config))}]"]
     for item in fields(config):
         value = getattr(config, item.name)
         if value is None:
@@ -343,12 +343,17 @@ def _load[Config: StageConfig](path: Path, kind: type[Config]) -> Config:
         msg = f"{path} has an unknown table or setting: {', '.join(unknown)}"
         raise ValueError(msg)
     requested = None
+    outputs: dict[Path, str] = {}
     for name, table in document.items():
         config = _read_table(path, name, table)
+        # Every stage keeps a record of the files in its own directory.
+        if (other := outputs.setdefault(config.output.resolve(), name)) != name:
+            msg = f"{path}: [{name}] needs a different directory from [{other}]"
+            raise ValueError(msg)
         if isinstance(config, kind):
             requested = config
     if requested is None:
-        msg = f"{path} has no [{_table_name(kind)}] table"
+        msg = f"{path} has no [{table_name(kind)}] table"
         raise ValueError(msg)
     return requested
 

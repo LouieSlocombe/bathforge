@@ -96,6 +96,20 @@ def test_results_are_not_overwritten_by_accident(
     assert "already holds results" in capsys.readouterr().err
 
 
+def test_a_trajectory_with_the_name_of_a_site_is_kept(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = (config.parent / "run1.csv").rename(config.parent / "A.csv")
+    before = source.read_bytes()
+    text = config.read_text().replace("run1.csv", "A.csv")
+    config.write_text(text.replace('output = "results"', 'output = "."'))
+    for extra in ([], ["--overwrite"]):
+        assert main(["analyse", str(config), *extra]) == 1
+        assert "A.csv is an input" in capsys.readouterr().err
+    assert source.read_bytes() == before
+    assert not (config.parent / "manifest.txt").exists()
+
+
 def test_overwriting_removes_the_files_of_the_earlier_run(config: Path) -> None:
     assert main(["analyse", str(config)]) == 0
     output = config.parent / "results"

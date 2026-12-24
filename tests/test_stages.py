@@ -10,7 +10,7 @@ from bathforge.__main__ import main
 from bathforge.config import load_config, load_spectra_config
 from bathforge.export import Bath, read_spectrum, write_bath
 from bathforge.hamiltonian import build_hamiltonian, write_hamiltonian
-from bathforge.stages import read_baths, run_analysis
+from bathforge.stages import read_baths, run_analysis, run_spectra
 from bathforge.units import BOLTZMANN
 
 ENERGIES = (12600.0, 12400.0)
@@ -198,6 +198,13 @@ def test_spectra_need_a_completed_analysis(config: Path) -> None:
     record.write_text("[spectra]\n")
     with pytest.raises(ValueError, match="analysis stage"):
         read_baths(results)
+    record.write_text("[analysis]\n")
+    for name in ("A.json", "P.csv"):
+        (results / name).rename(results / "moved")
+        with pytest.raises(FileNotFoundError, match=f"incomplete .*, missing {name}"):
+            read_baths(results)
+        (results / "moved").rename(results / name)
+    assert list(read_baths(results)) == ["P", "A"]
 
 
 @pytest.mark.parametrize(
@@ -236,6 +243,30 @@ def test_overwrite_protects_inputs_and_unrelated_files(
     assert main(command) == 1
     assert "different directory" in capsys.readouterr().err
     assert list(read_baths(config.parent / "results")) == ["P", "A"]
+
+
+def test_spectra_never_replace_the_baths_they_read(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results = config.parent / "results"
+    baths = {p.name: p.read_bytes() for p in results.iterdir()}
+    settings = load_spectra_config(config)
+    (config.parent / "alias").symlink_to(results)
+    for output in (results, config.parent / "alias"):
+        with pytest.raises(FileExistsError, match="is an input"):
+            run_spectra(replace(settings, output=output), overwrite=True)
+
+    run_spectra(settings)
+    before = {p.name: p.read_bytes() for p in settings.output.iterdir()}
+
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("bathforge.stages.write_spectrum", fail)
+    with pytest.raises(OSError, match="disk full"):
+        run_spectra(replace(settings, broadening=80.0), overwrite=True)
+    assert {p.name: p.read_bytes() for p in settings.output.iterdir()} == before
+    assert {p.name: p.read_bytes() for p in results.iterdir()} == baths
 
 
 def test_a_failed_export_preserves_the_previous_analysis(

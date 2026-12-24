@@ -16,9 +16,8 @@ from openmm import app, unit
 from ._files import atomic_output, json_text, read_json, write_text
 from .config import DynamicsConfig, dump_config
 from .provenance import provenance
-from .results import check_free, finish_output, start_output
+from .results import RUN, Output
 
-_RUN = "run.json"
 _CHECKPOINT = "checkpoint-{:05d}.chk"
 _RESTRAINT = "restraint"
 _WATER = frozenset({"HOH", "WAT", "TIP3", "SOL", "H2O"})
@@ -44,16 +43,18 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     Returns:
         The trajectory files in order.
     """
-    check_free(config.output, overwrite)
-    session = provenance([config.system, config.structure], ["numpy", "openmm"])
+    inputs = [config.system, config.structure]
+    output = Output(config, _file_names(config), inputs, overwrite)
+    output.check()
+    session = provenance(inputs, ["numpy", "openmm"])
     # OpenMM checkpoints do not say which run they belong to, so run.json does.
     identity = {"config": dump_config(config), "inputs": session["inputs"]}
     simulation = _create_simulation(config)
     freedom = _degrees_of_freedom(simulation.system)
-    record = config.output / _RUN
+    record = config.output / RUN
     done = None if overwrite else _finished_chunks(config.output)
     if done is None:
-        start_output(config.output, _file_names(config))
+        output.start()
         saved = {**identity, "sessions": [session]}
         write_text(record, json_text(saved))
         _equilibrate(simulation, config, freedom)
@@ -78,7 +79,7 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     for chunk in range(done + 1, config.chunks + 1):
         _run_chunk(simulation, config, chunk, freedom, starts)
         _save_checkpoint(simulation, config.output, chunk)
-    finish_output(config)
+    output.finish()
     return [
         config.output / f"frames-{chunk:05d}.dcd"
         for chunk in range(1, config.chunks + 1)
@@ -114,7 +115,7 @@ def _file_names(config: DynamicsConfig) -> list[str]:
     """List every file that a run can leave behind."""
     chunks = range(1, config.chunks + 1)
     return [
-        _RUN,
+        RUN,
         "equilibration.csv",
         _CHECKPOINT.format(0),
         *(_CHECKPOINT.format(chunk) for chunk in chunks),

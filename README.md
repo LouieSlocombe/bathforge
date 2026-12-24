@@ -58,6 +58,10 @@ an analysis and replace its previous results, run
 bathforge analyse results/config.toml --overwrite
 ```
 
+`--overwrite` only replaces the files of an earlier run of the same stage. Inputs and
+files that bathforge did not write are never replaced, and results stay in place until
+the new ones are complete. A dynamics run instead discards the earlier run first.
+
 ### Analysis
 
 The analysis stage turns excitation energies into spectral densities J(ω).

@@ -16,7 +16,7 @@ from .export import Bath, read_bath, write_bath, write_spectrum
 from .hamiltonian import ExcitonHamiltonian, read_hamiltonian
 from .models import discretise, evaluate, fit
 from .provenance import ResultWarning, provenance, recorded_warnings
-from .results import SAFE_NAME, analysis_sites, check_free, staged_output
+from .results import SAFE_NAME, Output, analysis_sites
 from .series import GapSeries, read_gaps
 from .spectra import (
     DisorderSampling,
@@ -72,11 +72,15 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
     if _CORRELATIONS in sites:
         msg = f"a site cannot be called {_CORRELATIONS}, the name of another file"
         raise ValueError(msg)
-    check_free(config.output, overwrite)
-    metadata = provenance([*config.files, *config.snapshots])
+    inputs = [*config.files, *config.snapshots]
+    names = _result_files(sites)
+    if len(sites) > 1:
+        names.append(f"{_CORRELATIONS}.json")
+    output = Output(config, names, inputs, overwrite)
+    output.check()
+    metadata = provenance(inputs)
     sites = {name: s.without_start(config.discard) for name, s in sites.items()}
     baths = {}
-    names = _result_files(sites)
     shared = None
     correlations: dict[str, list[str]] = {name: [] for name in sites}
     if len(sites) > 1:
@@ -85,17 +89,16 @@ def run_analysis(config: AnalysisConfig, *, overwrite: bool = False) -> dict[str
         for pair, message in shared.significant().items():
             for name in pair:
                 correlations[name].append(message)
-        names.append(f"{_CORRELATIONS}.json")
     for name, series in sites.items():
         with recorded_warnings() as messages:
             bath = _analyse_site(series, config, metadata, snapshots.get(name))
         messages.extend(correlations[name])
         baths[name] = replace(bath, metadata={**bath.metadata, "warnings": messages})
-    with staged_output(config, names) as output:
+    with output.staged() as pending:
         if shared is not None:
-            _write_correlations(shared, output / f"{_CORRELATIONS}.json", metadata)
+            _write_correlations(shared, pending / f"{_CORRELATIONS}.json", metadata)
         for name, bath in baths.items():
-            write_bath(bath, output / name)
+            write_bath(bath, pending / name)
     _show_warnings({name: bath.metadata["warnings"] for name, bath in baths.items()})
     return baths
 
@@ -127,19 +130,22 @@ def run_spectra(
     Warns:
         ResultWarning: If a spectrum may be unreliable. The messages are also saved.
     """
-    if config.output.resolve() == config.baths.resolve():
-        msg = "spectra output must be a different directory from baths"
-        raise ValueError(msg)
     baths = read_baths(config.baths)
-    check_free(config.output, overwrite)
     for site, bath in baths.items():
         needed = ("mean_gap", "warnings")
         if missing := [key for key in needed if bath.metadata.get(key) is None]:
             msg = f"{site}.json lacks analysis metadata: {', '.join(missing)}"
             raise ValueError(msg)
     inputs = [config.baths / name for name in _result_files(baths)]
+    names = list(baths)
     if config.hamiltonian is not None:
+        if _COUPLED in baths:
+            msg = f"a site cannot be called {_COUPLED}, the name of another file"
+            raise ValueError(msg)
         inputs.append(config.hamiltonian)
+        names.append(_COUPLED)
+    output = Output(config, _result_files(names), inputs, overwrite)
+    output.check()
     metadata = provenance(inputs)
     grid = config.grid
     metadata["settings"] = asdict(grid)
@@ -153,9 +159,6 @@ def run_spectra(
             spectra[site] = spectrum(bath.density, bath.temperature, vertical, grid)
         records[site] = {**metadata, "vertical": vertical, "warnings": messages}
     if config.hamiltonian is not None:
-        if _COUPLED in baths:
-            msg = f"a site cannot be called {_COUPLED}, the name of another file"
-            raise ValueError(msg)
         hamiltonian = read_hamiltonian(config.hamiltonian)
         disorder = _disorder(config, baths) if config.samples else None
         with recorded_warnings() as messages:
@@ -166,9 +169,9 @@ def run_spectra(
             "disorder": None if disorder is None else asdict(disorder),
             "warnings": messages,
         }
-    with staged_output(config, _result_files(spectra)) as output:
+    with output.staged() as pending:
         for name, result in spectra.items():
-            write_spectrum(result, output / name, records[name])
+            write_spectrum(result, pending / name, records[name])
     _show_warnings({name: record["warnings"] for name, record in records.items()})
     return spectra
 
