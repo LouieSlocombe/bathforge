@@ -41,6 +41,11 @@ def start():
     return calculate
 
 
+def start_with_input():
+    Path("input.txt").read_text()
+    return start()
+
+
 def calculate(number, action="add"):
     print("working on", number)
     if action == "exit":
@@ -143,6 +148,16 @@ def test_an_engine_that_cannot_start_is_not_a_failed_frame(
     with pytest.raises(ValueError, match=r"cannot start.*unknown keyword") as error:
         broken()
     assert not isinstance(error.value, EngineError)
+
+
+def test_an_engine_can_start_once_its_input_is_there(
+    engine: Any, tmp_path: Path
+) -> None:
+    with Worker(engine.start_with_input, tmp_path / "work") as worker:
+        with pytest.raises(FileNotFoundError, match=r"input\.txt"):
+            worker(1)
+        (tmp_path / "work" / "input.txt").touch()
+        assert worker(2)[0] == 3
 
 
 def make_job(directory: Path, **changes: Any) -> FrameJob:

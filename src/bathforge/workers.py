@@ -134,6 +134,10 @@ class Worker[**P, R]:
         except EngineError as error:
             msg = f"the engine cannot start: {error}"
             raise ValueError(msg) from None
+        except Exception:
+            # This process has no engine, so the next call must not use it.
+            self.close()
+            raise
 
     def _exchange(self, request: object) -> Any:
         """Send a request to the process and return its answer."""
