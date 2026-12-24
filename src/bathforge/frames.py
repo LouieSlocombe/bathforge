@@ -27,12 +27,16 @@ A file needs ``time``, ``sites`` and at least one of ``energy``, ``dipole`` and
 one trajectory share.
 
 A frame whose calculation failed holds NaN. It must not be left out.
+
+The sign of a transition dipole has no meaning and may change between frames. A coupling
+must follow the signs of both dipoles in its frame. The axes of the dipoles must turn
+with the complex, because averages over the frames would otherwise be too small.
 """
 
 import json
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -138,6 +142,15 @@ class FrameData:
             msg = f"trajectory {self.trajectory} has a single frame"
             raise ValueError(msg)
         return frame_spacing(self.times)[0]
+
+    def without_start(self, time: float) -> FrameData:
+        """Return the trajectory without its first ``time`` fs."""
+        first = math.ceil(time / self.timestep) if time else 0
+        if first >= self.times.size:
+            msg = f"trajectory {self.trajectory} has no frames after {time:g} fs"
+            raise ValueError(msg)
+        kept: dict[str, Any] = {k: v[first:] for k, v in self.quantities.items()}
+        return replace(self, times=self.times[first:], **kept)
 
 
 def is_frame_file(path: str | Path) -> bool:

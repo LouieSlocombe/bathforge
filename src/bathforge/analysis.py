@@ -254,14 +254,23 @@ def mean_error(series: GapSeries, max_lag: float | None = None) -> float:
         series: Energy gaps of one site.
         max_lag: Longest lag in fs used for J(w). It sets the length of the blocks.
     """
-    lags = lag_count(series, max_lag)
+    return block_error(series.replicas, lag_count(series, max_lag))
+
+
+def block_error(replicas: Sequence[FloatArray], lags: int) -> float:
+    """Return the standard error of the mean of any quantity; see `mean_error`.
+
+    Args:
+        replicas: Values along each trajectory, with NaN for missing frames.
+        lags: Half the shortest length of a block, in frames.
+    """
     blocks = [
         replica[start:stop]
-        for replica in series.replicas
+        for replica in replicas
         for start, stop in itertools.pairwise(block_edges(replica.size, lags))
     ]
     errors = []
-    for parts in (blocks, series.replicas):
+    for parts in (blocks, replicas):
         sums = np.array([np.nansum(part) for part in parts])
         counts = np.array([np.count_nonzero(~np.isnan(part)) for part in parts])
         left = counts.sum() - counts

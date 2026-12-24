@@ -125,6 +125,11 @@ The columns of a file must come from the same trajectory. With two or more sites
 warning is given when a correlation is too large to be chance, because spectra and HEOM
 calculations with a separate bath for each site would ignore it.
 
+If the HDF5 files also hold couplings and transition dipoles, `hamiltonian.json` gets
+the Hamiltonian of the sites. It holds the mean gaps, couplings and dipoles with their
+standard errors. Set `couplings` to other HDF5 files if these come from other
+trajectories than the energies.
+
 Motion slower than the trajectories is not in J(ω), and acts as static disorder. To
 estimate it, set `snapshots` to files with widely spaced frames of a long trajectory,
 and `snapshot_spacing` to the time between them. The disorder is reported separately,
@@ -149,7 +154,7 @@ baths = "results"
 output = "spectra"
 broadening = 50.0    # cm⁻¹
 # For coupled sites, supply a Hamiltonian.
-# hamiltonian = "hamiltonian.json"
+# hamiltonian = "results/hamiltonian.json"
 # To sample static disorder, also supply widths or use the analysis snapshots.
 # samples = 1000
 # disorder = [80.0, 90.0]  # cm⁻¹, one width per site in input order
@@ -159,10 +164,12 @@ broadening = 50.0    # cm⁻¹
 The spectra cover πħ/`step` on either side of the mean site energy, or 16,678 cm⁻¹ for
 the default step of 1 fs. A step that is too long for a line is rejected.
 
-Write a coupled system's Hamiltonian from Python with `bathforge.hamiltonian`. Build it
-again after repeating the analysis, because it holds a copy of the site energies. A
-warning is given when they differ from the mean gaps of the baths. Set energies that
-should differ with `ExcitonHamiltonian.with_energies`, which saves the reason.
+The analysis writes the Hamiltonian if it is given couplings and dipoles. To use other
+values, such as published ones, call `build_hamiltonian` and `write_hamiltonian` in
+`bathforge.hamiltonian`. Do so again after repeating the analysis, because the file
+holds a copy of the site energies. A warning is given when they differ from the mean
+gaps of the baths. Set energies that should differ with
+`ExcitonHamiltonian.with_energies`, which saves the reason.
 
 The saved lineshapes leave out the frequency prefactors of absorption and emission.
 

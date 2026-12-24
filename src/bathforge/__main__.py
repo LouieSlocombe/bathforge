@@ -70,7 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _analyse(path: str, overwrite: bool) -> None:
     """Run the analysis stage and print a summary."""
     from .config import load_config
-    from .stages import run_analysis
+    from .stages import HAMILTONIAN, run_analysis
 
     config = load_config(path)
     baths = run_analysis(config, overwrite=overwrite)
@@ -97,6 +97,8 @@ def _analyse(path: str, overwrite: bool) -> None:
                 f"{point['timestep']:g} fs: {point['reorganisation_energy']:.1f}, "
                 f"J differs by {point['difference']:.0%}"
             )
+    if (hamiltonian := config.output / HAMILTONIAN).exists():
+        print(f"The mean couplings and dipoles are in {hamiltonian}")
     print(f"Results are in {config.output}")
 
 

@@ -49,6 +49,9 @@ class AnalysisConfig:
             units and method as ``files``. See `bathforge.disorder`.
         snapshot_spacing: Time between the frames of ``snapshots`` in fs, needed under
             the same conditions as ``timestep``.
+        couplings: HDF5 files with a transition dipole and couplings for each frame, to
+            build the Hamiltonian of the sites. By default, any trajectories in
+            ``files`` that hold both.
         drude: Number of overdamped terms to fit.
         brownian: Number of damped vibrations to fit.
         modes: Number of discrete modes to compute from the fit, which needs at
@@ -72,6 +75,7 @@ class AnalysisConfig:
     strides: tuple[int, ...] = ()
     snapshots: tuple[Path, ...] = ()
     snapshot_spacing: float | None = None
+    couplings: tuple[Path, ...] = ()
     drude: int = 0
     brownian: int = 0
     modes: int = 0
@@ -84,6 +88,9 @@ class AnalysisConfig:
             raise ValueError(msg)
         if not self.snapshots and self.snapshot_spacing is not None:
             msg = "snapshot_spacing needs snapshots"
+            raise ValueError(msg)
+        if others := [path for path in self.couplings if not is_frame_file(path)]:
+            msg = f"couplings must be HDF5 files, got {others[0].name}"
             raise ValueError(msg)
         self._check_tables()
         if any(not 0.0 < fraction < 1.0 for fraction in self.fractions):

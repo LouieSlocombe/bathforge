@@ -5,11 +5,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from qutip.solver.heom import HEOMSolver
 
 from bathforge.__main__ import main
 from bathforge.config import load_config, load_spectra_config
-from bathforge.export import Bath, read_spectrum, write_bath
-from bathforge.hamiltonian import build_hamiltonian, write_hamiltonian
+from bathforge.export import Bath, qutip_system, read_spectrum, write_bath
+from bathforge.frames import FrameData, write_frames
+from bathforge.hamiltonian import (
+    build_hamiltonian,
+    read_hamiltonian,
+    write_hamiltonian,
+)
 from bathforge.stages import read_baths, run_analysis, run_spectra
 from bathforge.units import BOLTZMANN
 
@@ -89,6 +95,92 @@ def test_coupled_spectra_need_no_copied_numbers(config: Path) -> None:
     assert metadata["disorder"] is None
     assert metadata["hamiltonian"][0][1] == -150.0
     assert str(config.parent / "hamiltonian.json") in metadata["inputs"]
+
+
+def write_coupled_frames(directory: Path) -> None:
+    """Write two trajectories of coupled sites in two parts each.
+
+    Every frame has its own signs, like the results of separate calculations.
+    """
+    rng = np.random.default_rng(43)
+    size = np.sqrt(2.0 * 40.0 * BOLTZMANN * 300.0)
+    for name in ("one", "two"):
+        noise = rng.normal(size=(4000, 2)) * np.sqrt(1.0 - 0.95**2)
+        for frame in range(1, len(noise)):
+            noise[frame] += 0.95 * noise[frame - 1]
+        signs = rng.choice([-1.0, 1.0], (len(noise), 2))
+        dipoles = signs[:, :, np.newaxis] * [DIPOLES["P"], DIPOLES["A"]]
+        couplings = np.zeros((len(noise), 2, 2))
+        couplings[:, 0, 1] = signs.prod(axis=1) * rng.normal(-150.0, 5.0, len(noise))
+        couplings += couplings.transpose(0, 2, 1)
+        for part in (slice(0, 2500), slice(2500, None)):
+            data = FrameData(
+                name,
+                ("P", "A"),
+                5.0 * np.arange(len(noise))[part],
+                (size * noise + ENERGIES)[part, :, np.newaxis],
+                dipoles[part, :, np.newaxis],
+                couplings[part],
+            )
+            write_frames(data, directory / f"{name}-{part.start}.h5")
+
+
+def test_frame_files_lead_to_a_spectrum_and_heom_without_copied_numbers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_coupled_frames(tmp_path)
+    path = tmp_path / "bath.toml"
+    path.write_text(
+        '[analysis]\nfiles = ["one-0.h5", "one-2500.h5", "two-0.h5", "two-2500.h5"]\n'
+        'temperature = 300.0\noutput = "results"\nmax_lag = 1000.0\ndrude = 1\n'
+        '[spectra]\nbaths = "results"\nhamiltonian = "results/hamiltonian.json"\n'
+        'output = "spectra"\nstep = 2.0\n'
+    )
+    assert main(["analyse", str(path)]) == 0
+    assert "couplings and dipoles are in" in capsys.readouterr().out
+    assert main(["spectra", str(path)]) == 0
+    result, metadata = read_spectrum(tmp_path / "spectra" / "coupled")
+    assert metadata["warnings"] == metadata["hamiltonian_warnings"] == []
+    assert np.trapezoid(result.absorption, result.energy) == pytest.approx(72.0)
+    # Parallel dipoles and a negative coupling make the lower exciton bright.
+    assert result.energy[result.absorption.argmax()] < min(ENERGIES)
+
+    baths = read_baths(tmp_path / "results")
+    hamiltonian = read_hamiltonian(tmp_path / "results" / "hamiltonian.json")
+    assert hamiltonian.couplings[0, 1] == pytest.approx(-150.0, abs=0.3)
+    assert hamiltonian.metadata["trajectories"] == ["one", "two"]
+    system, environments = qutip_system(hamiltonian, baths)
+    expanded = [(e.approximate("matsubara", Nk=1), q) for e, q in environments]
+    state, _ = HEOMSolver(system, expanded, max_depth=3).steady_state()
+    # The bath is weak, so the state is close to that of the sites on their own.
+    thermal = (-system / (BOLTZMANN * 300.0)).expm().unit()
+    assert state.full() == pytest.approx(thermal.full(), abs=0.03)
+
+
+def test_couplings_can_come_from_other_trajectories(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_coupled_frames(config.parent)
+    text = config.read_text()
+
+    def analyse(files: str) -> int:
+        setting = f"couplings = [{files}]\n"
+        config.write_text(text.replace("[spectra]", setting + "[spectra]"))
+        return main(["analyse", str(config), "--overwrite"])
+
+    results = config.parent / "results"
+    assert not (results / "hamiltonian.json").exists()
+    assert analyse('"one-0.h5", "two-0.h5"') == 0
+    baths = read_baths(results)
+    built = read_hamiltonian(results / "hamiltonian.json")
+    built.check_baths(baths)
+    assert built.couplings[0, 1] == pytest.approx(-150.0, abs=0.5)
+    assert str(config.parent / "two-0.h5") in built.metadata["inputs"]
+    assert analyse('"gaps.csv"') == 1
+    assert "couplings must be HDF5 files, got gaps.csv" in capsys.readouterr().err
+    config.write_text(text)
+    assert main(["analyse", str(config), "--overwrite"]) == 0
+    assert not (results / "hamiltonian.json").exists()
 
 
 def test_an_outdated_hamiltonian_is_reported(
