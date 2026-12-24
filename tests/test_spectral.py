@@ -125,9 +125,9 @@ def test_autocorrelation_matches_the_direct_sum() -> None:
     assert result.times[-1] == 20.0
 
 
-def test_missing_frames_leave_pairs_out_of_the_direct_sum() -> None:
-    rng = np.random.default_rng(3)
-    gap = np.where(rng.random(80) < 0.2, math.nan, rng.normal(7.0, 1.0, 80))
+def test_many_missing_frames_in_a_row_leave_pairs_out_of_the_direct_sum() -> None:
+    gap = np.random.default_rng(3).normal(7.0, 1.0, 80)
+    gap[20:31] = gap[-15:] = math.nan
     result = autocorrelation(GapSeries((gap,), 1.0), max_lag=12.0)
     x = gap - np.nanmean(gap)
     for lag in range(13):

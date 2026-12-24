@@ -100,11 +100,14 @@ trajectory shorter. `bathforge.frames` writes these files and describes the layo
 planned stages for excitation energies and couplings will use it too.
 
 Write `nan` for a frame whose energy is missing, and do not delete the row, which
-would shift every later frame in time. Up to 5% of the frames of a site may be missing
-(`max_missing`). If calculations fail more often for distorted geometries, the
-result is biased. `bathforge.workers.compute_frames` writes such files: it marks the
-calculations that failed, saves the reasons and can repeat them later. List each
-trajectory only once, because repeated data would make the errors too small.
+would shift every later frame in time. Up to 10 missing frames in a row are predicted
+from the frames around them, and longer stretches are left out. In tests with 1% of the
+frames missing at random, this changed J(ω) and λ by less than their errors. Up to 5% of
+the frames of a site may be missing (`max_missing`). If calculations fail more often for
+distorted geometries, the result is biased. `bathforge.workers.compute_frames` writes
+such files: it marks the calculations that failed, saves the reasons and can repeat them
+later. List each trajectory only once, because repeated data would make the errors too
+small.
 
 For each site, this writes J(ω) with error bars to a CSV file. A JSON file next to
 it holds the reorganisation energy, fit, modes, software versions, git commit of

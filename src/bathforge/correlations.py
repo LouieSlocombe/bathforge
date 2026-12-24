@@ -15,9 +15,10 @@ import numpy as np
 from scipy.stats import t as t_distribution
 
 from .analysis import block_edges
+from .fluctuations import deviation, lagged_products
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
-from .spectral import fluctuation, lag_count, lagged_products
+from .spectral import lag_count
 
 _FALSE_ALARM = 0.01
 
@@ -101,7 +102,7 @@ def correlate_sites(
     lags = lag_count(series[0], max_lag)
     products, squares = [], []
     for replicas in zip(*(s.replicas for s in series), strict=True):
-        x, valid = map(np.array, zip(*map(fluctuation, replicas), strict=True))
+        x, valid = map(np.array, zip(*map(deviation, replicas), strict=True))
         for start, stop in itertools.pairwise(block_edges(x.shape[1], lags)):
             part = x[:, start:stop]
             products.append(part @ part.T)
@@ -134,7 +135,7 @@ def cross_correlation(
     lags = lag_count(first, max_lag)
     blocks: list[list[FloatArray]] = []
     for replicas in zip(first.replicas, second.replicas, strict=True):
-        (x, seen), (y, present) = map(fluctuation, replicas)
+        (x, seen), (y, present) = map(deviation, replicas)
         terms = ((x, y), (x**2, present), (seen, y**2))
         for start, stop in itertools.pairwise(block_edges(x.size, lags)):
             sums = []

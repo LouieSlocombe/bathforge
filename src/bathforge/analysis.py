@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import f as f_distribution
 
+from .fluctuations import deviation, lagged_products
 from .models import Fit, fit_quietly, misfit, with_errors
 from .provenance import ResultWarning
 from .series import FloatArray, GapSeries
@@ -16,9 +17,7 @@ from .spectral import (
     Correlation,
     SpectralDensity,
     autocorrelation,
-    fluctuation,
     lag_count,
-    lagged_products,
     spectral_density,
 )
 from .units import nyquist_energy, thermal_energy
@@ -190,7 +189,7 @@ def drift(series: GapSeries, max_lag: float | None = None) -> Drift:
         counts = [np.count_nonzero(~np.isnan(part)) for part in (first, last)]
         if not all(counts):
             continue
-        x, _ = fluctuation(last)
+        x, _ = deviation(last)
         total += float(weights @ lagged_products(x, 0, x.size, lags))
         frames += counts[1]
         differences.append(np.nanmean(first) - np.nanmean(last))
@@ -486,11 +485,11 @@ def _leave_one_out(
 def _blocks(series: GapSeries, lags: int) -> tuple[FloatArray, FloatArray]:
     """Return lagged products and pair counts for each block of each trajectory."""
     products, pairs = [], []
-    for replica in series.replicas:
-        x, valid = fluctuation(replica)
-        for start, stop in itertools.pairwise(block_edges(x.size, lags)):
-            products.append(lagged_products(x, start, stop, lags))
-            pairs.append(lagged_products(valid, start, stop, lags).round())
+    for part in series.fluctuations:
+        for start, stop in itertools.pairwise(block_edges(part.values.size, lags)):
+            sums, counts = part.products(start, stop, lags)
+            products.append(sums)
+            pairs.append(counts)
     return np.array(products), np.array(pairs)
 
 

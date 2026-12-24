@@ -5,12 +5,14 @@ import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import chain
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .fluctuations import Fluctuation, fill_missing
 from .frames import EVEN, FrameData, frame_spacing, is_frame_file, read_frames
 from .units import energy_factor, time_factor
 
@@ -92,6 +94,11 @@ class GapSeries:
     def missing(self) -> int:
         """Number of frames without an energy."""
         return sum(int(np.isnan(replica).sum()) for replica in self.replicas)
+
+    @cached_property
+    def fluctuations(self) -> tuple[Fluctuation, ...]:
+        """Deviation of each trajectory from its mean, with missing frames filled in."""
+        return fill_missing(self.replicas)
 
     @property
     def shortest(self) -> int:
