@@ -228,15 +228,21 @@ def _read_file(path: Path) -> FrameData:
             values *= scale
             return values
 
-        text = file["provenance"].asstr()[()] if "provenance" in file else "[]"
+        try:
+            sites = tuple(file["sites"].asstr()[()])
+            text = file["provenance"].asstr()[()] if "provenance" in file else "[]"
+            records = tuple(json.loads(text))
+        except (TypeError, ValueError) as error:
+            msg = f"{path} needs text for sites and provenance: {error}"
+            raise ValueError(msg) from error
         return FrameData(
             str(file.attrs["trajectory"]),
-            tuple(file["sites"].asstr()[()]),
+            sites,
             read("time", time_factor),
             read("energy", energy_factor) if "energy" in file else None,
             read("dipole", _dipole_factor) if "dipole" in file else None,
             read("coupling", energy_factor) if "coupling" in file else None,
-            tuple(json.loads(text)),
+            records,
         )
 
 

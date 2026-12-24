@@ -160,6 +160,8 @@ def test_unsuitable_baths_are_explained(
 
     bare = replace(baths["A"], metadata={**baths["A"].metadata, "disorder": None})
     assert "lacks analysis metadata" in fails(replace(bare, metadata={}))
+    unknown = replace(bare, metadata={**bare.metadata, "mean_gap": None})
+    assert "lacks analysis metadata: mean_gap" in fails(unknown)
     assert "no disorder was saved for A" in fails(bare)
     assert "different temperatures: [77.0, 300.0]" in fails(
         replace(baths["A"], temperature=77.0)
@@ -195,6 +197,23 @@ def test_spectra_need_a_completed_analysis(config: Path) -> None:
         read_baths(results)
     record.write_text("[spectra]\n")
     with pytest.raises(ValueError, match="analysis stage"):
+        read_baths(results)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("A.json", "{", r"A\.json is not valid JSON"),
+        ("A.json", "[]", r"A\.json must hold a JSON object"),
+        ("config.toml", "[analysis", r"config\.toml is not valid TOML"),
+    ],
+)
+def test_damaged_results_name_the_file(
+    config: Path, name: str, content: str, message: str
+) -> None:
+    results = config.parent / "results"
+    (results / name).write_text(content)
+    with pytest.raises(ValueError, match=message):
         read_baths(results)
 
 

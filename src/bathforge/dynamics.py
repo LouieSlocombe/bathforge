@@ -7,14 +7,13 @@ frame is lost or saved twice.
 """
 
 import csv
-import json
 import math
 from pathlib import Path
 
 import openmm
 from openmm import app, unit
 
-from ._files import atomic_output, write_text
+from ._files import atomic_output, json_text, read_json, write_text
 from .config import DynamicsConfig, dump_config
 from .provenance import provenance
 from .results import check_free, finish_output, start_output
@@ -56,12 +55,12 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
     if done is None:
         start_output(config.output, _file_names(config))
         saved = {**identity, "sessions": [session]}
-        write_text(record, json.dumps(saved, indent=2) + "\n")
+        write_text(record, json_text(saved))
         _equilibrate(simulation, config, freedom)
         _save_checkpoint(simulation, config.output, 0)
         done = 0
     else:
-        saved = json.loads(record.read_text(encoding="utf-8"))
+        saved = read_json(record)
         if any(saved.get(key) != value for key, value in identity.items()):
             msg = (
                 f"{config.output} holds an unfinished run with other settings or "
@@ -73,7 +72,7 @@ def run_dynamics(config: DynamicsConfig, *, overwrite: bool = False) -> list[Pat
             raise ValueError(msg)
         _load_checkpoint(simulation, config.output / _CHECKPOINT.format(done))
         saved["sessions"].append(session)
-        write_text(record, json.dumps(saved, indent=2) + "\n")
+        write_text(record, json_text(saved))
     simulation.context.setParameter(_RESTRAINT, 0.0)
     starts = start_frames(config)
     for chunk in range(done + 1, config.chunks + 1):
@@ -127,12 +126,11 @@ def _file_names(config: DynamicsConfig) -> list[str]:
 
 def _create_simulation(config: DynamicsConfig) -> app.Simulation:
     """Set up the system with restraints, a thermostat and a barostat."""
-    system = openmm.XmlSerializer.deserialize(config.system.read_text(encoding="utf-8"))
+    system = _read_system(config.system)
     if any("Barostat" in force.getName() for force in system.getForces()):
         msg = f"{config.system} already has a barostat; set pressure instead"
         raise ValueError(msg)
-    reader = app.PDBFile if config.structure.suffix == ".pdb" else app.PDBxFile
-    structure = reader(str(config.structure))
+    structure = _read_structure(config.structure)
     topology, positions = structure.topology, structure.positions
     if system.getNumParticles() != topology.getNumAtoms():
         msg = (
@@ -157,17 +155,46 @@ def _create_simulation(config: DynamicsConfig) -> app.Simulation:
         config.temperature, config.friction, config.timestep / 1000.0
     )
     integrator.setRandomNumberSeed(config.seed)
-    platform = (
-        None
-        if config.platform is None
-        else openmm.Platform.getPlatform(config.platform)
-    )
-    simulation = app.Simulation(topology, system, integrator, platform)
-    box = topology.getPeriodicBoxVectors()
-    if box is not None:
-        simulation.context.setPeriodicBoxVectors(*box)
-    simulation.context.setPositions(positions)
+    try:
+        platform = (
+            None
+            if config.platform is None
+            else openmm.Platform.getPlatform(config.platform)
+        )
+        simulation = app.Simulation(topology, system, integrator, platform)
+        box = topology.getPeriodicBoxVectors()
+        if box is not None:
+            simulation.context.setPeriodicBoxVectors(*box)
+        simulation.context.setPositions(positions)
+    except openmm.OpenMMException as error:
+        msg = f"OpenMM cannot set up the simulation: {error}"
+        raise ValueError(msg) from error
     return simulation
+
+
+def _read_system(path: Path) -> openmm.System:
+    """Read an OpenMM system from an XML file."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        system = openmm.XmlSerializer.deserialize(text)
+    except (ValueError, openmm.OpenMMException) as error:
+        msg = f"{path} is not an OpenMM XML file: {error}"
+        raise ValueError(msg) from error
+    if not isinstance(system, openmm.System):
+        msg = f"{path} holds an OpenMM {type(system).__name__}, not a System"
+        raise ValueError(msg)
+    return system
+
+
+def _read_structure(path: Path) -> app.PDBFile | app.PDBxFile:
+    """Read the atoms, positions and box from a PDB or mmCIF file."""
+    reader = app.PDBFile if path.suffix.lower() == ".pdb" else app.PDBxFile
+    try:
+        return reader(str(path))
+    except Exception as error:
+        # The readers of OpenMM fail in many ways, such as with an IndexError.
+        msg = f"{path} is not a readable structure: {type(error).__name__}: {error}"
+        raise ValueError(msg) from error
 
 
 def _equilibrate(

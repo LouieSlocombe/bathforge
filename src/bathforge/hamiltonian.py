@@ -7,7 +7,6 @@ codes instead expect the energy after the bath has relaxed, which is lower by th
 reorganisation energy. `ExcitonHamiltonian.relaxed` gives those.
 """
 
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from ._files import write_text
+from ._files import json_text, read_json, write_text
 from .export import Bath
 from .series import FloatArray
 
@@ -177,19 +176,25 @@ def write_hamiltonian(hamiltonian: ExcitonHamiltonian, path: str | Path) -> None
         **arrays,
         "metadata": dict(hamiltonian.metadata),
     }
-    write_text(Path(path), json.dumps(description, indent=2) + "\n")
+    write_text(Path(path), json_text(description))
 
 
 def read_hamiltonian(path: str | Path) -> ExcitonHamiltonian:
     """Read a Hamiltonian written by `write_hamiltonian`."""
-    text = json.loads(Path(path).read_text(encoding="utf-8"))
+    text = read_json(Path(path))
     if text.get("units") != _UNITS or text.get("energies_are") != _DIAGONAL:
         msg = f"{path} is not a Hamiltonian written by bathforge"
         raise ValueError(msg)
-    arrays: dict[str, Any] = {
-        name: None if text[name] is None else np.array(text[name], dtype=np.float64)
-        for name in _ARRAYS
-    }
-    return ExcitonHamiltonian(
-        sites=tuple(text["sites"]), metadata=text["metadata"], **arrays
-    )
+    try:
+        # Only the errors may be null, so the class reports any other array.
+        arrays: dict[str, Any] = {
+            name: np.array(text[name], dtype=np.float64)
+            for name in _ARRAYS
+            if text[name] is not None
+        }
+        return ExcitonHamiltonian(
+            sites=tuple(text["sites"]), metadata=text["metadata"], **arrays
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        msg = f"{path} has missing or invalid data: {error}"
+        raise ValueError(msg) from error

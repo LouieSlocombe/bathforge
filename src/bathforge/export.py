@@ -1,6 +1,5 @@
 """Export baths to plain files and to other codes."""
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import chain
@@ -9,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ._files import json_text, read_json
 from .models import DrudeLorentz, Fit, Modes, Term, UnderdampedBrownian
 from .series import FloatArray
 from .spectra import Spectrum
@@ -97,14 +97,17 @@ def read_bath(stem: str | Path) -> Bath:
     if names != _BATH_COLUMNS:
         msg = f"{stem}.csv needs the bath columns {', '.join(_BATH_COLUMNS)}"
         raise ValueError(msg)
-    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    text = read_json(Path(f"{stem}.json"))
+    if (found := text.get("convention")) != CONVENTION:
+        msg = f"{stem}.json uses an unknown convention: {found}"
+        raise ValueError(msg)
     try:
-        if text["convention"] != CONVENTION:
-            msg = f"{stem}.json uses an unknown convention: {text['convention']}"
-            raise ValueError(msg)
         return _restore_bath(columns, text)
     except (KeyError, TypeError) as error:
         msg = f"{stem}.json has missing or invalid bath data: {error}"
+        raise ValueError(msg) from error
+    except ValueError as error:
+        msg = f"{stem} does not hold a valid bath: {error}"
         raise ValueError(msg) from error
 
 
@@ -163,7 +166,7 @@ def write_spectrum(
 def read_spectrum(stem: str | Path) -> tuple[Spectrum, dict[str, Any]]:
     """Read a spectrum and its metadata, as written by `write_spectrum`."""
     names, columns = _read_columns(Path(f"{stem}.csv"))
-    text = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    text = read_json(Path(f"{stem}.json"))
     try:
         return Spectrum(**dict(zip(names, columns, strict=True))), text["metadata"]
     except (KeyError, TypeError) as error:
@@ -180,7 +183,7 @@ def _write_result(
     """Write numeric columns and their JSON description without losing dots in names."""
     csv, text = Path(f"{stem}.csv"), Path(f"{stem}.json")
     table = np.column_stack(columns)
-    record = json.dumps(description, indent=2) + "\n"
+    record = json_text(description)
     np.savetxt(
         csv, table, fmt="%.17g", delimiter=",", header=",".join(names), comments=""
     )

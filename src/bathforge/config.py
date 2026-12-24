@@ -3,17 +3,19 @@
 import json
 import math
 import os
-import tomllib
 from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
+from ._files import read_toml
 from .analysis import Settings
 from .frames import is_frame_file
 from .spectra import DisorderSampling, TimeGrid
 
 _ROUNDING = 1e-9
 """Relative rounding error allowed when one time must be a multiple of another."""
+_LARGEST_SEED = 2**31 - 1
+"""Largest seed that OpenMM accepts."""
 
 
 @dataclass(frozen=True)
@@ -203,7 +205,7 @@ class DynamicsConfig:
         stage_time: Length of each stage of the equilibration.
         starts: Number of structures to save as starting points for other runs. They
             are spread evenly over the production run.
-        seed: Seed of the random numbers, 1 or more.
+        seed: Seed of the random numbers, from 1 to 2147483647.
         platform: OpenMM platform; by default the fastest.
     """
 
@@ -233,6 +235,9 @@ class DynamicsConfig:
                 raise ValueError(msg)
         if min(self.friction, self.pressure, self.starts, *self.restraints) < 0.0:
             msg = "friction, pressure, starts and restraints cannot be negative"
+            raise ValueError(msg)
+        if self.seed > _LARGEST_SEED:
+            msg = f"seed must be at most {_LARGEST_SEED}"
             raise ValueError(msg)
         # Validate the integration intervals even when no starts are requested.
         _ = self.steps_per_frame, self.steps_per_stage
@@ -333,12 +338,7 @@ def dump_config(config: StageConfig) -> str:
 
 def _load[Config: StageConfig](path: Path, kind: type[Config]) -> Config:
     """Read one table of a configuration file, and check the others as well."""
-    try:
-        with path.open("rb") as file:
-            document = tomllib.load(file)
-    except tomllib.TOMLDecodeError as error:
-        msg = f"{path} is not valid TOML: {error}"
-        raise ValueError(msg) from error
+    document = read_toml(path)
     if unknown := [name for name in document if name not in _TABLES]:
         msg = f"{path} has an unknown table or setting: {', '.join(unknown)}"
         raise ValueError(msg)

@@ -271,6 +271,29 @@ def test_unsuitable_systems_are_rejected(
     assert "already has a barostat" in message()
 
 
+def test_unreadable_inputs_name_the_file(
+    prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_config(prepared, tmp_path)
+    text = path.read_text()
+
+    def message(name: str, content: str) -> str:
+        (tmp_path / name).write_text(content)
+        original = {"other.xml": "system.xml", "other.cif": "system.cif"}[name]
+        path.write_text(text.replace(f"{prepared}/{original}", name))
+        assert main(["dynamics", str(path)]) == 1
+        return capsys.readouterr().err
+
+    integrator = openmm.XmlSerializer.serialize(openmm.VerletIntegrator(0.001))
+    assert "other.xml is not an OpenMM XML file" in message("other.xml", "text")
+    assert "holds an OpenMM VerletIntegrator" in message("other.xml", integrator)
+    assert "other.cif is not a readable structure" in message("other.cif", "text")
+    path.write_text(text.replace('"Reference"', '"Abacus"'))
+    assert main(["dynamics", str(path)]) == 1
+    assert 'no registered Platform called "Abacus"' in capsys.readouterr().err
+    assert not (tmp_path / "dynamics").exists()
+
+
 def test_a_structure_without_a_finite_energy_is_rejected(
     prepared: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -312,6 +335,7 @@ def test_a_failure_of_openmm_is_explained(
         ("starts = 2", "starts = -1", "cannot be negative"),
         ("temperature = 300.0", "temperature = 0", "temperature must be above zero"),
         ("starts = 2", "seed = 0", "seed must be above zero"),
+        ("starts = 2", "seed = 2147483648", "seed must be at most 2147483647"),
     ],
 )
 def test_mistakes_are_explained(

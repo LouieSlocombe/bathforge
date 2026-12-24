@@ -229,6 +229,11 @@ def test_files_with_another_layout_are_rejected(tmp_path: Path) -> None:
         file.attrs.update(format="bathforge-frames", version=1)
     with pytest.raises(ValueError, match="is missing: sites, time, trajectory"):
         read_frames([path])
+    with h5py.File(path, "a") as file:
+        file.attrs["trajectory"] = "other"
+        file["time"], file["sites"] = [0.0], [1.0]
+    with pytest.raises(ValueError, match=r"a\.h5 needs text for sites"):
+        read_frames([path])
     with pytest.raises(ValueError, match=r"must end in \.h5 or \.hdf5"):
         write_frames(make_data(), tmp_path / "a.csv")
 

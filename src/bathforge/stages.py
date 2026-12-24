@@ -1,6 +1,5 @@
 """The stages of a bathforge run, as called by the command line."""
 
-import json
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
@@ -8,6 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from ._files import json_text
 from .analysis import convergence, estimate, fit_errors, mean_error
 from .config import AnalysisConfig, SpectraConfig
 from .correlations import SiteCorrelations, correlate_sites
@@ -133,8 +133,9 @@ def run_spectra(
     baths = read_baths(config.baths)
     check_free(config.output, overwrite)
     for site, bath in baths.items():
-        if missing := {"mean_gap", "warnings"} - bath.metadata.keys():
-            msg = f"{site}.json lacks analysis metadata: {', '.join(sorted(missing))}"
+        needed = ("mean_gap", "warnings")
+        if missing := [key for key in needed if bath.metadata.get(key) is None]:
+            msg = f"{site}.json lacks analysis metadata: {', '.join(missing)}"
             raise ValueError(msg)
     inputs = [config.baths / name for name in _result_files(baths)]
     if config.hamiltonian is not None:
@@ -244,7 +245,7 @@ def _write_correlations(
         "blocks": shared.blocks,
         "metadata": metadata,
     }
-    path.write_text(json.dumps(description, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json_text(description), encoding="utf-8")
 
 
 def _analyse_site(

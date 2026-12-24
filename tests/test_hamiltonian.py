@@ -128,3 +128,22 @@ def test_inconsistent_arrays_are_rejected(tmp_path: Path) -> None:
     path.write_text(json.dumps({"sites": ["A"]}))
     with pytest.raises(ValueError, match="not a Hamiltonian"):
         read_hamiltonian(path)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"energies": None}, "missing or invalid data"),
+        ({"couplings": [[0.0, 1.0], [1.0]]}, "missing or invalid data"),
+        ({"sites": 2}, "missing or invalid data"),
+        ({"energies": [math.nan, 1.0]}, "finite energies"),
+    ],
+)
+def test_damaged_files_are_explained(
+    baths: dict[str, Bath], tmp_path: Path, change: dict[str, object], message: str
+) -> None:
+    path = tmp_path / "hamiltonian.json"
+    write_hamiltonian(build_hamiltonian(baths, {("A", "B"): 20.0}, DIPOLES), path)
+    path.write_text(json.dumps(json.loads(path.read_text()) | change))
+    with pytest.raises(ValueError, match=rf"hamiltonian\.json.*{message}"):
+        read_hamiltonian(path)

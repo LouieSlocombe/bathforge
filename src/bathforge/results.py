@@ -5,13 +5,12 @@
 """
 
 import re
-import tomllib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ._files import write_text
+from ._files import read_toml, write_text
 from .config import StageConfig, dump_config
 
 MANIFEST = "manifest.txt"
@@ -43,10 +42,9 @@ def analysis_sites(directory: Path) -> list[str]:
         msg = f"{directory} has incomplete results, missing {_RECORD}"
         raise FileNotFoundError(msg)
     # Check the stage without requiring an older run to use today's settings.
-    with record.open("rb") as file:
-        if not isinstance(tomllib.load(file).get("analysis"), dict):
-            msg = f"{directory} does not hold results of the analysis stage"
-            raise ValueError(msg)
+    if not isinstance(read_toml(record).get("analysis"), dict):
+        msg = f"{directory} does not hold results of the analysis stage"
+        raise ValueError(msg)
     names = manifest.read_text(encoding="utf-8").splitlines()
     sites = [name.removesuffix(".csv") for name in names if name.endswith(".csv")]
     if not sites or len(sites) != len(set(sites)):
