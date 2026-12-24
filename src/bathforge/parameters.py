@@ -122,7 +122,11 @@ def fetch_parameters(directory: str | Path, name: str = "3ob-freq") -> dict[str,
             for url in chosen.archives.values():
                 _download(url, pending)
             if (found := _total(pending)) != chosen.checksum:
-                msg = f"the files for {name} have changed: their checksum is {found}"
+                # Only the checksum shows that an archive ended between two files.
+                msg = (
+                    f"the files for {name} are incomplete or have changed: "
+                    f"their checksum is {found}"
+                )
                 raise ValueError(msg)
             (pending / "source.json").write_text(json_text(record), encoding="utf-8")
     except OSError:

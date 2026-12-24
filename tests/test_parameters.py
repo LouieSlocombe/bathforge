@@ -38,10 +38,10 @@ def write_archive(path: Path, files: Mapping[str, bytes]) -> None:
             archive.addfile(member, io.BytesIO(content))
 
 
-def cut_short(path: Path) -> bytes:
-    """Return the start of an archive, up to a point inside its second header."""
-    # Without compression, the cut does not depend on the version of zlib.
-    return gzip.decompress(path.read_bytes())[:1300]
+def cut(path: Path, size: int) -> None:
+    """Keep only the start of an archive."""
+    # Without compression, the result does not depend on the version of zlib.
+    path.write_bytes(gzip.decompress(path.read_bytes())[:size])
 
 
 @pytest.fixture
@@ -90,12 +90,14 @@ def test_the_copy_in_the_conda_environment_is_the_real_set(
     ("damage", "message"),
     [
         (Path.unlink, "cannot download"),
-        (lambda path: path.write_bytes(cut_short(path)), "cannot download"),
+        # The header of the second file starts at 1024, and its content at 1536.
+        (lambda path: cut(path, 1300), "3ob-freq are incomplete or have changed"),
+        (lambda path: cut(path, 1540), "cannot download"),
         (lambda path: path.write_text("<html>Sorry</html>"), "cannot download"),
-        (lambda path: write_archive(path, {}), "files for 3ob-freq have changed"),
-        (lambda path: write_archive(path, BETTER), "files for 3ob-freq have changed"),
+        (lambda path: write_archive(path, {}), "incomplete or have changed"),
+        (lambda path: write_archive(path, BETTER), "incomplete or have changed"),
     ],
-    ids=["missing", "cut short", "web page", "empty", "other files"],
+    ids=["missing", "cut in header", "cut in file", "web page", "empty", "other"],
 )
 def test_a_damaged_download_leaves_nothing_behind(
     archives: list[Path],
